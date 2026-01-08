@@ -161,18 +161,93 @@ app.post('/api/users', authenticateToken, requireRole('super_admin'), async (req
 
 app.put('/api/users/:id', authenticateToken, requireRole('super_admin'), async (req, res) => {
   try {
-    const { email, fullName, role, isActive } = req.body;
-    await pool.query('UPDATE users SET email = COALESCE($1, email), full_name = COALESCE($2, full_name), role = COALESCE($3, role), is_active = COALESCE($4, is_active) WHERE id = $5', [email, fullName, role, isActive, req.params.id]);
-    res.json({ message: 'Updated' });
-  } catch (err) { res.status(500).json({ error: 'Failed' }); }
+    const { username, email, fullName, role, isActive } = req.body;
+    const userId = req.params.id;
+
+    // Get current user data for audit log
+    const oldData = await pool.query('SELECT username, email, full_name, role, is_active FROM users WHERE id = $1', [userId]);
+    if (oldData.rows.length === 0) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    // Check if username is being changed and if new username already exists
+    if (username && username !== oldData.rows[0].username) {
+      const usernameCheck = await pool.query('SELECT id FROM users WHERE username = $1 AND id != $2', [username, userId]);
+      if (usernameCheck.rows.length > 0) {
+        return res.status(400).json({ error: 'Username already exists' });
+      }
+    }
+
+    // Check if email is being changed and if new email already exists
+    if (email && email !== oldData.rows[0].email) {
+      const emailCheck = await pool.query('SELECT id FROM users WHERE email = $1 AND id != $2', [email, userId]);
+      if (emailCheck.rows.length > 0) {
+        return res.status(400).json({ error: 'Email already exists' });
+      }
+    }
+
+    // Validate role if provided
+    if (role && !['super_admin', 'admin', 'pic', 'viewer'].includes(role)) {
+      return res.status(400).json({ error: 'Invalid role' });
+    }
+
+    // Update user
+    await pool.query(
+      'UPDATE users SET username = COALESCE($1, username), email = COALESCE($2, email), full_name = COALESCE($3, full_name), role = COALESCE($4, role), is_active = COALESCE($5, is_active) WHERE id = $6',
+      [username, email, fullName, role, isActive, userId]
+    );
+
+    // Log the update
+    await logAudit(req.user.id, 'update', 'user', userId, oldData.rows[0], { username, email, fullName, role, isActive }, req);
+
+    res.json({ message: 'User updated successfully' });
+  } catch (err) {
+    console.error('Update user error:', err);
+    if (err.code === '23505') {
+      return res.status(400).json({ error: 'Username or email already exists' });
+    }
+    res.status(500).json({ error: 'Failed to update user' });
+  }
 });
 
 app.post('/api/users/:id/reset-password', authenticateToken, requireRole('super_admin'), async (req, res) => {
   try {
     const hash = await bcrypt.hash(req.body.newPassword, 12);
     await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, req.params.id]);
+    await logAudit(req.user.id, 'reset_password', 'user', req.params.id, null, null, req);
     res.json({ message: 'Password reset' });
-  } catch (err) { res.status(500).json({ error: 'Failed' }); }
+  } catch (err) {
+    console.error('Reset password error:', err);
+    res.status(500).json({ error: 'Failed to reset password' });
+  }
+});
+
+app.delete('/api/users/:id', authenticateToken, requireRole('super_admin'), async (req, res) => {
+  try {
+    const userId = req.params.id;
+
+    // Prevent deleting yourself
+    if (userId === req.user.id) {
+      return res.status(400).json({ error: 'Cannot delete your own account' });
+    }
+
+    // Get user data before deletion for audit log
+    const userData = await pool.query('SELECT username, email, full_name, role FROM users WHERE id = $1', [userId]);
+    if (userData.rows.length === 0) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    // Delete user (cascade will handle related records based on DB schema)
+    await pool.query('DELETE FROM users WHERE id = $1', [userId]);
+
+    // Log the deletion
+    await logAudit(req.user.id, 'delete', 'user', userId, userData.rows[0], null, req);
+
+    res.json({ message: 'User deleted successfully' });
+  } catch (err) {
+    console.error('Delete user error:', err);
+    res.status(500).json({ error: 'Failed to delete user' });
+  }
 });
 
 app.post('/api/users/:userId/assignments', authenticateToken, requireRole('super_admin'), async (req, res) => {

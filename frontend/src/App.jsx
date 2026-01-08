@@ -600,10 +600,14 @@ const UsersView = ({ api }) => {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showEditModal, setShowEditModal] = useState(false);
   const [showAssignModal, setShowAssignModal] = useState(false);
   const [selectedUser, setSelectedUser] = useState(null);
   const [formData, setFormData] = useState({
     username: '', email: '', password: '', fullName: '', role: 'pic', assignments: []
+  });
+  const [editFormData, setEditFormData] = useState({
+    username: '', email: '', fullName: '', role: ''
   });
   const [error, setError] = useState('');
 
@@ -688,7 +692,7 @@ const UsersView = ({ api }) => {
       alert('Password must be at least 8 characters');
       return;
     }
-    
+
     try {
       await api.fetch(`/api/users/${userId}/reset-password`, {
         method: 'POST',
@@ -697,6 +701,52 @@ const UsersView = ({ api }) => {
       alert('Password reset successfully');
     } catch (err) {
       alert('Failed to reset password: ' + err.message);
+    }
+  };
+
+  const openEditModal = (user) => {
+    setSelectedUser(user);
+    setEditFormData({
+      username: user.username,
+      email: user.email,
+      fullName: user.full_name,
+      role: user.role
+    });
+    setError('');
+    setShowEditModal(true);
+  };
+
+  const handleEditUser = async (e) => {
+    e.preventDefault();
+    setError('');
+
+    try {
+      await api.fetch(`/api/users/${selectedUser.id}`, {
+        method: 'PUT',
+        body: JSON.stringify(editFormData)
+      });
+      setShowEditModal(false);
+      setSelectedUser(null);
+      loadData();
+      alert('User updated successfully');
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleDeleteUser = async (userId, username) => {
+    if (!confirm(`Are you sure you want to delete user "${username}"? This action cannot be undone.`)) {
+      return;
+    }
+
+    try {
+      await api.fetch(`/api/users/${userId}`, {
+        method: 'DELETE'
+      });
+      loadData();
+      alert('User deleted successfully');
+    } catch (err) {
+      alert('Failed to delete user: ' + err.message);
     }
   };
 
@@ -782,7 +832,14 @@ const UsersView = ({ api }) => {
                   {u.last_login ? new Date(u.last_login).toLocaleString() : 'Never'}
                 </td>
                 <td className="px-6 py-4">
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      onClick={() => openEditModal(u)}
+                      className="px-2 py-1 bg-blue-500/20 text-blue-400 rounded text-xs hover:bg-blue-500/30"
+                      title="Edit user details"
+                    >
+                      Edit
+                    </button>
                     <button
                       onClick={() => handleToggleActive(u.id, u.is_active)}
                       className={`px-2 py-1 rounded text-xs ${u.is_active ? 'bg-red-500/20 text-red-400 hover:bg-red-500/30' : 'bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30'}`}
@@ -794,6 +851,13 @@ const UsersView = ({ api }) => {
                       className="px-2 py-1 bg-amber-500/20 text-amber-400 rounded text-xs hover:bg-amber-500/30"
                     >
                       Reset PWD
+                    </button>
+                    <button
+                      onClick={() => handleDeleteUser(u.id, u.username)}
+                      className="px-2 py-1 bg-red-600/20 text-red-300 rounded text-xs hover:bg-red-600/30"
+                      title="Delete user permanently"
+                    >
+                      Delete
                     </button>
                   </div>
                 </td>
@@ -900,6 +964,76 @@ const UsersView = ({ api }) => {
             </button>
             <button type="submit" className="flex-1 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600">
               Create User
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Edit User Modal */}
+      <Modal isOpen={showEditModal} onClose={() => setShowEditModal(false)} title={`Edit User: ${selectedUser?.full_name}`}>
+        <form onSubmit={handleEditUser} className="space-y-4">
+          {error && <div className="p-3 bg-red-500/20 border border-red-500/50 rounded-lg text-red-400 text-sm">{error}</div>}
+
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-sm text-gray-400 mb-1">Username</label>
+              <input
+                type="text"
+                value={editFormData.username}
+                onChange={(e) => setEditFormData({ ...editFormData, username: e.target.value })}
+                className="w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg text-white focus:outline-none focus:border-blue-500"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-sm text-gray-400 mb-1">Full Name</label>
+              <input
+                type="text"
+                value={editFormData.fullName}
+                onChange={(e) => setEditFormData({ ...editFormData, fullName: e.target.value })}
+                className="w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg text-white focus:outline-none focus:border-blue-500"
+                required
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-sm text-gray-400 mb-1">Email</label>
+            <input
+              type="email"
+              value={editFormData.email}
+              onChange={(e) => setEditFormData({ ...editFormData, email: e.target.value })}
+              className="w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg text-white focus:outline-none focus:border-blue-500"
+              required
+            />
+          </div>
+
+          <div>
+            <label className="block text-sm text-gray-400 mb-1">Role</label>
+            <select
+              value={editFormData.role}
+              onChange={(e) => setEditFormData({ ...editFormData, role: e.target.value })}
+              className="w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg text-white focus:outline-none focus:border-blue-500"
+            >
+              <option value="viewer">Viewer (Read-only)</option>
+              <option value="pic">PIC (Person In Charge)</option>
+              <option value="admin">Admin</option>
+              <option value="super_admin">Super Admin</option>
+            </select>
+          </div>
+
+          <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-3">
+            <p className="text-amber-400 text-sm">
+              Note: To change assignments for PIC users, use the "Manage" button in the Assignments column.
+            </p>
+          </div>
+
+          <div className="flex gap-3 pt-4">
+            <button type="button" onClick={() => setShowEditModal(false)} className="flex-1 py-2 bg-gray-700 text-white rounded-lg hover:bg-gray-600">
+              Cancel
+            </button>
+            <button type="submit" className="flex-1 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600">
+              Update User
             </button>
           </div>
         </form>
@@ -1567,10 +1701,13 @@ const AdminView = ({ api, user }) => {
 
   // Targets state
   const [targets, setTargets] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [items, setItems] = useState([]);
   const [objects, setObjects] = useState([]);
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [showTargetModal, setShowTargetModal] = useState(false);
   const [editingTarget, setEditingTarget] = useState(null);
+  const [targetType, setTargetType] = useState('object');
 
   useEffect(() => {
     loadRequests();
@@ -1621,6 +1758,37 @@ const AdminView = ({ api, user }) => {
       setObjects(data);
     } catch (error) {
       console.error('Failed to load objects:', error);
+    }
+  };
+
+  const loadCategories = async () => {
+    try {
+      const data = await api.fetch('/api/categories');
+      setCategories(data);
+    } catch (error) {
+      console.error('Failed to load categories:', error);
+    }
+  };
+
+  const loadItems = async () => {
+    try {
+      // Get all items from categories
+      const categoriesData = await api.fetch('/api/categories');
+      const allItems = [];
+      categoriesData.forEach(category => {
+        if (category.items) {
+          category.items.forEach(item => {
+            allItems.push({
+              ...item,
+              category_name: category.name,
+              category_id: category.id
+            });
+          });
+        }
+      });
+      setItems(allItems);
+    } catch (error) {
+      console.error('Failed to load items:', error);
     }
   };
 
@@ -1961,6 +2129,10 @@ const AdminView = ({ api, user }) => {
             <button
               onClick={() => {
                 setEditingTarget(null);
+                setTargetType('object');
+                loadCategories();
+                loadItems();
+                loadObjects();
                 setShowTargetModal(true);
               }}
               className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 flex items-center gap-2"
@@ -1977,7 +2149,8 @@ const AdminView = ({ api, user }) => {
             <table className="w-full">
               <thead className="bg-gray-900">
                 <tr className="text-left text-xs text-gray-400 uppercase">
-                  <th className="px-6 py-4">Object</th>
+                  <th className="px-6 py-4">Type</th>
+                  <th className="px-6 py-4">Target</th>
                   <th className="px-6 py-4 text-center">Q1</th>
                   <th className="px-6 py-4 text-center">Q2</th>
                   <th className="px-6 py-4 text-center">Q3</th>
@@ -1990,7 +2163,7 @@ const AdminView = ({ api, user }) => {
               <tbody className="divide-y divide-gray-700">
                 {targets.length === 0 ? (
                   <tr>
-                    <td colSpan="8" className="px-6 py-8 text-center text-gray-500">
+                    <td colSpan="9" className="px-6 py-8 text-center text-gray-500">
                       No targets for {selectedYear}. Click "Propose Targets" to create new targets.
                     </td>
                   </tr>
@@ -1998,9 +2171,25 @@ const AdminView = ({ api, user }) => {
                   targets.map(target => (
                     <tr key={target.id} className="hover:bg-gray-700/30">
                       <td className="px-6 py-4">
+                        <span className={`px-2 py-1 rounded text-xs font-medium ${
+                          target.target_type === 'category' ? 'bg-purple-500/20 text-purple-400' :
+                          target.target_type === 'item' ? 'bg-blue-500/20 text-blue-400' :
+                          'bg-green-500/20 text-green-400'
+                        }`}>
+                          {target.target_type === 'category' ? 'Category' :
+                           target.target_type === 'item' ? 'Sub-Cat' :
+                           'Requirement'}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4">
                         <div>
-                          <div className="text-white font-medium">{target.object_name}</div>
-                          <div className="text-xs text-gray-400">{target.category_name} → {target.item_name}</div>
+                          <div className="text-white font-medium">{target.target_name}</div>
+                          {target.target_type === 'object' && (
+                            <div className="text-xs text-gray-400">{target.category_name} → {target.item_name}</div>
+                          )}
+                          {target.target_type === 'item' && (
+                            <div className="text-xs text-gray-400">{target.category_name}</div>
+                          )}
                         </div>
                       </td>
                       <td className="px-6 py-4 text-center text-white">{target.target_q1}%</td>
@@ -2088,14 +2277,26 @@ const AdminView = ({ api, user }) => {
             <form onSubmit={async (e) => {
               e.preventDefault();
               const formData = new FormData(e.target);
+              const selectedTargetType = formData.get('targetType');
+
+              // Build data object with only the relevant ID based on target type
               const data = {
                 year: selectedYear,
-                objectId: formData.get('objectId'),
+                targetType: selectedTargetType,
                 targetQ1: parseFloat(formData.get('targetQ1')),
                 targetQ2: parseFloat(formData.get('targetQ2')),
                 targetQ3: parseFloat(formData.get('targetQ3')),
                 targetQ4: parseFloat(formData.get('targetQ4'))
               };
+
+              // Add only the relevant ID based on target type
+              if (selectedTargetType === 'category') {
+                data.categoryId = formData.get('categoryId');
+              } else if (selectedTargetType === 'item') {
+                data.itemId = formData.get('itemId');
+              } else if (selectedTargetType === 'object') {
+                data.objectId = formData.get('objectId');
+              }
 
               try {
                 await api.fetch('/api/targets', {
@@ -2110,25 +2311,88 @@ const AdminView = ({ api, user }) => {
               }
             }}>
               <div className="space-y-4">
-                {/* Object Selector */}
+                {/* Target Type Selector */}
                 <div>
                   <label className="block text-sm font-medium text-gray-300 mb-2">
-                    Security Requirement
+                    Target Level
                   </label>
                   <select
-                    name="objectId"
-                    defaultValue={editingTarget?.object_id || ''}
-                    required
+                    name="targetType"
+                    value={targetType}
+                    onChange={(e) => setTargetType(e.target.value)}
                     className="w-full bg-gray-700 border border-gray-600 text-white rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   >
-                    <option value="">Select an object...</option>
-                    {objects.map(obj => (
-                      <option key={obj.id} value={obj.id}>
-                        {obj.name} (Current: {obj.target_score}%)
-                      </option>
-                    ))}
+                    <option value="category">Category (Governance, Protection, Operation)</option>
+                    <option value="item">Sub-Category / Item (e.g., Server Assets IT, Application Security)</option>
+                    <option value="object">Security Requirement (e.g., Host Protection, VA Scan)</option>
                   </select>
                 </div>
+
+                {/* Category Selector */}
+                {targetType === 'category' && (
+                  <div>
+                    <label className="block text-sm font-medium text-gray-300 mb-2">
+                      Select Category
+                    </label>
+                    <select
+                      name="categoryId"
+                      defaultValue={editingTarget?.category_id || ''}
+                      required
+                      className="w-full bg-gray-700 border border-gray-600 text-white rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    >
+                      <option value="">Select a category...</option>
+                      {categories.map(cat => (
+                        <option key={cat.id} value={cat.id}>
+                          {cat.name} - Weight: {(cat.weight * 100).toFixed(0)}%
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {/* Item Selector */}
+                {targetType === 'item' && (
+                  <div>
+                    <label className="block text-sm font-medium text-gray-300 mb-2">
+                      Select Sub-Category / Item
+                    </label>
+                    <select
+                      name="itemId"
+                      defaultValue={editingTarget?.item_id || ''}
+                      required
+                      className="w-full bg-gray-700 border border-gray-600 text-white rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    >
+                      <option value="">Select an item...</option>
+                      {items.map(item => (
+                        <option key={item.id} value={item.id}>
+                          {item.category_name} → {item.name} - Weight: {(item.weight * 100).toFixed(0)}%
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {/* Object Selector */}
+                {targetType === 'object' && (
+                  <div>
+                    <label className="block text-sm font-medium text-gray-300 mb-2">
+                      Select Security Requirement
+                    </label>
+                    <select
+                      name="objectId"
+                      defaultValue={editingTarget?.object_id || ''}
+                      required
+                      className="w-full bg-gray-700 border border-gray-600 text-white rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    >
+                      <option value="">Select a security requirement...</option>
+                      {objects.map(obj => (
+                        <option key={obj.id} value={obj.id}>
+                          {obj.category_name} → {obj.item_name} → {obj.name} (Current: {obj.target_score}%, Weight: {(obj.weight * 100).toFixed(0)}%)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
                 {/* Quarterly Targets */}
                 <div className="grid grid-cols-2 gap-4">
