@@ -556,6 +556,90 @@ app.put('/api/assets/:assetId/security-status', authenticateToken, requireRole('
   }
 });
 
+// Bulk update asset security status
+app.put('/api/assets/bulk-status', authenticateToken, requireRole('pic'), async (req, res) => {
+  try {
+    const { assetIds, objectId, weeklyPeriodId, status } = req.body;
+
+    if (!assetIds || !Array.isArray(assetIds) || assetIds.length === 0) {
+      return res.status(400).json({ error: 'No assets selected' });
+    }
+
+    if (!objectId || !weeklyPeriodId || !status) {
+      return res.status(400).json({ error: 'Missing required fields' });
+    }
+
+    const coveragePercentage = status === 'done' ? 100 : 0;
+    let updatedCount = 0;
+    const updatedAssets = [];
+
+    for (const assetId of assetIds) {
+      // Get previous status for audit
+      const prevStatusResult = await pool.query(
+        'SELECT status FROM asset_security_status WHERE asset_id = $1 AND object_id = $2 AND weekly_period_id = $3',
+        [assetId, objectId, weeklyPeriodId]
+      );
+      const prevStatus = prevStatusResult.rows[0]?.status;
+
+      // Insert or update asset security status
+      await pool.query(
+        `INSERT INTO asset_security_status (asset_id, object_id, weekly_period_id, status, coverage_percentage, notes, updated_by)
+         VALUES ($1, $2, $3, $4, $5, '', $6)
+         ON CONFLICT (asset_id, object_id, weekly_period_id)
+         DO UPDATE SET
+           status = EXCLUDED.status,
+           coverage_percentage = EXCLUDED.coverage_percentage,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = NOW()`,
+        [assetId, objectId, weeklyPeriodId, status, coveragePercentage, req.user.id]
+      );
+
+      // Get asset info for audit
+      const assetInfo = await pool.query('SELECT hostname FROM assets WHERE id = $1', [assetId]);
+      updatedAssets.push(assetInfo.rows[0]?.hostname);
+      updatedCount++;
+    }
+
+    // Audit log bulk update
+    const objectInfo = await pool.query('SELECT name FROM objects WHERE id = $1', [objectId]);
+    const weekInfo = await pool.query('SELECT week_number FROM weekly_periods WHERE id = $1', [weeklyPeriodId]);
+
+    await logAudit(
+      req.user.id,
+      'bulk_update',
+      'asset_security_status',
+      null,
+      { count: assetIds.length },
+      {
+        status,
+        assets: updatedAssets,
+        object: objectInfo.rows[0]?.name,
+        week: weekInfo.rows[0]?.week_number,
+        count: updatedCount
+      },
+      req
+    );
+
+    // Notify admins when PICs bulk update to done
+    if (status === 'done') {
+      const itemInfoResult = await pool.query('SELECT name FROM items WHERE id = (SELECT item_id FROM objects WHERE id = $1)', [objectId]);
+
+      const admins = await pool.query("SELECT id FROM users WHERE role IN ('admin', 'super_admin') AND is_active = true");
+      for (const admin of admins.rows) {
+        await pool.query(
+          `INSERT INTO alerts (user_id, alert_type, title, message) VALUES ($1, $2, $3, $4)`,
+          [admin.id, 'submission', 'Bulk Task Completion', `${req.user.full_name} marked ${updatedCount} assets as done for ${itemInfoResult.rows[0]?.name} - ${objectInfo.rows[0]?.name}`]
+        );
+      }
+    }
+
+    res.json({ message: `Successfully updated ${updatedCount} assets`, count: updatedCount });
+  } catch (err) {
+    console.error('Bulk update asset status error:', err);
+    res.status(500).json({ error: 'Failed to bulk update status' });
+  }
+});
+
 // Evidence upload endpoint
 app.post('/api/evidence/upload', authenticateToken, requireRole('pic'), upload.single('file'), async (req, res) => {
   try {

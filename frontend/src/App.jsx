@@ -1176,6 +1176,8 @@ const PICTasksView = ({ api, user }) => {
   const [saving, setSaving] = useState(false);
   const [evidenceModal, setEvidenceModal] = useState({ show: false, asset: null, mode: 'upload' });
   const [evidenceList, setEvidenceList] = useState([]);
+  const [selectedAssets, setSelectedAssets] = useState(new Set());
+  const [bulkActionOpen, setBulkActionOpen] = useState(false);
 
   useEffect(() => {
     loadAssignments();
@@ -1331,6 +1333,61 @@ const PICTasksView = ({ api, user }) => {
     window.open(`/api/evidence/download/${evidenceId}?token=${localStorage.getItem('token')}`, '_blank');
   };
 
+  // Bulk selection functions
+  const handleSelectAll = (checked) => {
+    if (checked) {
+      setSelectedAssets(new Set(assets.map(a => a.id)));
+    } else {
+      setSelectedAssets(new Set());
+    }
+  };
+
+  const handleSelectAsset = (assetId, checked) => {
+    const newSelected = new Set(selectedAssets);
+    if (checked) {
+      newSelected.add(assetId);
+    } else {
+      newSelected.delete(assetId);
+    }
+    setSelectedAssets(newSelected);
+  };
+
+  const handleBulkStatusChange = async (newStatus) => {
+    if (selectedAssets.size === 0) {
+      alert('No assets selected');
+      return;
+    }
+
+    const confirmMsg = `Update ${selectedAssets.size} asset(s) to "${newStatus.replace('_', ' ')}"?`;
+    if (!confirm(confirmMsg)) return;
+
+    setSaving(true);
+    try {
+      await api.fetch('/api/assets/bulk-status', {
+        method: 'PUT',
+        body: JSON.stringify({
+          assetIds: Array.from(selectedAssets),
+          objectId: selectedObject.id,
+          weeklyPeriodId: selectedWeek.id,
+          status: newStatus
+        })
+      });
+      await loadAssets();
+      setSelectedAssets(new Set());
+      setBulkActionOpen(false);
+      alert(`Successfully updated ${selectedAssets.size} assets`);
+    } catch (error) {
+      console.error('Bulk update failed:', error);
+      alert('Bulk update failed: ' + error.message);
+    }
+    setSaving(false);
+  };
+
+  // Clear selection when object or week changes
+  useEffect(() => {
+    setSelectedAssets(new Set());
+  }, [selectedObject, selectedWeek]);
+
   if (loading) {
     return <div className="flex justify-center py-20"><div className="animate-spin w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full" /></div>;
   }
@@ -1443,11 +1500,85 @@ const PICTasksView = ({ api, user }) => {
                 </div>
               </div>
 
+              {/* Bulk Action Toolbar */}
+              {assets.length > 0 && (
+                <div className="mb-4 flex items-center justify-between bg-gray-800/50 rounded-xl border border-gray-700 px-4 py-3">
+                  <div className="flex items-center gap-4">
+                    <span className="text-sm text-gray-400">
+                      {selectedAssets.size > 0 ? (
+                        <span className="text-blue-400 font-medium">{selectedAssets.size} of {assets.length} selected</span>
+                      ) : (
+                        <span>Select assets for bulk actions</span>
+                      )}
+                    </span>
+                    {selectedAssets.size > 0 && (
+                      <button
+                        onClick={() => setSelectedAssets(new Set())}
+                        className="text-xs text-gray-500 hover:text-gray-300"
+                      >
+                        Clear selection
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="relative">
+                      <button
+                        onClick={() => setBulkActionOpen(!bulkActionOpen)}
+                        disabled={selectedAssets.size === 0 || saving || selectedWeek?.is_locked}
+                        className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                      >
+                        <span>Bulk Actions</span>
+                        <svg className={`w-4 h-4 transition-transform ${bulkActionOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                        </svg>
+                      </button>
+                      {bulkActionOpen && (
+                        <div className="absolute right-0 top-full mt-2 w-48 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-10">
+                          <button
+                            onClick={() => handleBulkStatusChange('done')}
+                            className="w-full px-4 py-2 text-left text-sm hover:bg-gray-700 text-emerald-400 flex items-center gap-2"
+                          >
+                            <span>✅</span> Mark as Done
+                          </button>
+                          <button
+                            onClick={() => handleBulkStatusChange('in_progress')}
+                            className="w-full px-4 py-2 text-left text-sm hover:bg-gray-700 text-amber-400 flex items-center gap-2"
+                          >
+                            <span>🔄</span> Mark In Progress
+                          </button>
+                          <button
+                            onClick={() => handleBulkStatusChange('not_started')}
+                            className="w-full px-4 py-2 text-left text-sm hover:bg-gray-700 text-gray-300 flex items-center gap-2"
+                          >
+                            <span>⬜</span> Mark Not Started
+                          </button>
+                          <button
+                            onClick={() => handleBulkStatusChange('na')}
+                            className="w-full px-4 py-2 text-left text-sm hover:bg-gray-700 text-gray-400 flex items-center gap-2 border-t border-gray-700"
+                          >
+                            <span>❌</span> Mark as N/A
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Assets Table */}
               <div className="bg-gray-800/50 rounded-xl border border-gray-700 overflow-hidden">
                 <table className="w-full">
                   <thead>
                     <tr className="text-left text-xs text-gray-400 uppercase border-b border-gray-700 bg-gray-800/50">
+                      <th className="px-4 py-3 w-10">
+                        <input
+                          type="checkbox"
+                          checked={assets.length > 0 && selectedAssets.size === assets.length}
+                          onChange={(e) => handleSelectAll(e.target.checked)}
+                          disabled={selectedWeek?.is_locked}
+                          className="w-4 h-4 rounded border-gray-600 bg-gray-700 text-blue-500 focus:ring-blue-500 focus:ring-offset-gray-800"
+                        />
+                      </th>
                       <th className="px-4 py-3">Hostname</th>
                       <th className="px-4 py-3">IP Address</th>
                       <th className="px-4 py-3">OS</th>
@@ -1460,13 +1591,22 @@ const PICTasksView = ({ api, user }) => {
                   <tbody className="divide-y divide-gray-700">
                     {assets.length === 0 ? (
                       <tr>
-                        <td colSpan="7" className="px-4 py-8 text-center text-gray-500">
+                        <td colSpan="8" className="px-4 py-8 text-center text-gray-500">
                           No assets found for this object. Contact admin to add assets.
                         </td>
                       </tr>
                     ) : (
                       assets.map(asset => (
-                        <tr key={asset.id} className="hover:bg-gray-700/30">
+                        <tr key={asset.id} className={`hover:bg-gray-700/30 ${selectedAssets.has(asset.id) ? 'bg-blue-500/10' : ''}`}>
+                          <td className="px-4 py-3">
+                            <input
+                              type="checkbox"
+                              checked={selectedAssets.has(asset.id)}
+                              onChange={(e) => handleSelectAsset(asset.id, e.target.checked)}
+                              disabled={selectedWeek?.is_locked}
+                              className="w-4 h-4 rounded border-gray-600 bg-gray-700 text-blue-500 focus:ring-blue-500 focus:ring-offset-gray-800"
+                            />
+                          </td>
                           <td className="px-4 py-3">
                             <div className="text-white font-medium">{asset.hostname}</div>
                             {asset.is_critical && <span className="text-xs text-red-400">Critical</span>}
