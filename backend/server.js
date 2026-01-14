@@ -10,10 +10,36 @@ const fs = require('fs');
 
 const app = express();
 app.use(express.json());
-app.use(cors());
+app.use(cors({
+  origin: process.env.FRONTEND_URL || 'http://localhost:3000',
+  credentials: true
+}));
 
-// Configure multer for file uploads
-const upload = multer({ dest: 'uploads/' });
+// Configure multer for file uploads with security
+const ALLOWED_MIME_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/gif',
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', // xlsx
+  'application/vnd.ms-excel', // xls
+  'text/csv'
+];
+const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
+
+const upload = multer({
+  dest: 'uploads/',
+  limits: {
+    fileSize: MAX_FILE_SIZE
+  },
+  fileFilter: (req, file, cb) => {
+    if (ALLOWED_MIME_TYPES.includes(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Invalid file type. Allowed: JPEG, PNG, GIF, PDF, Excel, CSV'), false);
+    }
+  }
+});
 
 const pool = new Pool({
   host: process.env.DB_HOST || 'localhost',
@@ -34,6 +60,10 @@ const authenticateToken = async (req, res, next) => {
     const decoded = jwt.verify(token, JWT_ACCESS_SECRET);
     const result = await pool.query('SELECT * FROM users WHERE id = $1 AND is_active = true', [decoded.userId]);
     if (result.rows.length === 0) return res.status(401).json({ error: 'User not found' });
+
+    // Enforce Row-Level Security by setting the current user context
+    await pool.query('SET app.current_user_id = $1', [decoded.userId]);
+
     req.user = result.rows[0];
     next();
   } catch (err) {
@@ -841,14 +871,41 @@ app.put('/api/admin/dismantle-requests/:id', authenticateToken, requireRole('adm
   }
 });
 
+// Multer error handling middleware
+const handleMulterError = (err, req, res, next) => {
+  if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(400).json({ error: 'File too large. Maximum size is 10MB' });
+    }
+    return res.status(400).json({ error: `Upload error: ${err.message}` });
+  } else if (err) {
+    return res.status(400).json({ error: err.message });
+  }
+  next();
+};
+
 // Evidence upload endpoint
-app.post('/api/evidence/upload', authenticateToken, requireRole('pic'), upload.single('file'), async (req, res) => {
+app.post('/api/evidence/upload', authenticateToken, requireRole('pic'), upload.single('file'), handleMulterError, async (req, res) => {
   try {
     const { assetId, objectId, weeklyPeriodId, description } = req.body;
 
     if (!req.file) {
       return res.status(400).json({ error: 'No file uploaded' });
     }
+
+    // Generate secure random filename
+    const fileExt = path.extname(req.file.originalname);
+    const randomFileName = crypto.randomBytes(16).toString('hex') + fileExt;
+    const securePath = path.join('uploads', 'evidence', randomFileName);
+
+    // Ensure evidence directory exists
+    const evidenceDir = path.join('uploads', 'evidence');
+    if (!fs.existsSync(evidenceDir)) {
+      fs.mkdirSync(evidenceDir, { recursive: true });
+    }
+
+    // Move file to secure location with random name
+    fs.renameSync(req.file.path, securePath);
 
     // Get or create asset_security_status record
     let assetSecurityResult = await pool.query(
@@ -869,16 +926,16 @@ app.post('/api/evidence/upload', authenticateToken, requireRole('pic'), upload.s
       assetSecurityId = assetSecurityResult.rows[0].id;
     }
 
-    // Store evidence file info
-    const fileName = req.file.originalname;
-    const filePath = req.file.path;
+    // Store evidence file info (original name for display, secure path for storage)
+    const originalFileName = req.file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_'); // Sanitize original name
+    const filePath = securePath;
     const fileType = req.file.mimetype;
     const fileSize = req.file.size;
 
     const evidenceResult = await pool.query(
       `INSERT INTO evidence (asset_security_id, file_name, file_path, file_type, file_size, description, status, uploaded_by)
        VALUES ($1, $2, $3, $4, $5, $6, 'submitted', $7) RETURNING *`,
-      [assetSecurityId, fileName, filePath, fileType, fileSize, description || '', req.user.id]
+      [assetSecurityId, originalFileName, filePath, fileType, fileSize, description || '', req.user.id]
     );
 
     // Audit log the evidence upload
@@ -892,7 +949,7 @@ app.post('/api/evidence/upload', authenticateToken, requireRole('pic'), upload.s
       evidenceResult.rows[0].id,
       null,
       {
-        file_name: fileName,
+        file_name: originalFileName,
         file_size: fileSize,
         asset: assetInfo.rows[0]?.hostname,
         week: weekInfo.rows[0]?.week_number
@@ -1158,7 +1215,7 @@ app.get('/api/admin/asset-submissions', authenticateToken, requireRole('admin', 
 });
 
 // Upload Assets from Excel/CSV
-app.post('/api/admin/assets/upload', authenticateToken, requireRole('admin', 'super_admin'), upload.single('file'), async (req, res) => {
+app.post('/api/admin/assets/upload', authenticateToken, requireRole('admin', 'super_admin'), upload.single('file'), handleMulterError, async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ error: 'No file uploaded' });
