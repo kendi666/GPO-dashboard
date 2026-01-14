@@ -1,0 +1,38 @@
+# Known malicious or unwanted user agents
+# One pattern per line
+
+# Vulnerability scanners
+acunetix
+nessus
+w3af
+burpsuite
+owasp
+vega
+arachni
+skipfish
+wapiti
+
+# Bots and scrapers
+python-requests
+python-urllib
+wget
+curl
+libwww-perl
+lwp-trivial
+go-http-client
+java/
+httpclient
+httpunit
+scrapy
+
+# DDoS tools
+slowloris
+slowhttptest
+tor-browser
+
+# Known bad bots
+ahrefsbot
+semrushbot
+dotbot
+mj12bot
+blexbot

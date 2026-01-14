@@ -1,0 +1,35 @@
+# GPO Dashboard - iptables rules
+# SCOPE: Web Application Only (Port 8080)
+#
+# These rules ONLY restrict access to the web application.
+# SSH (port 22) and other services remain accessible.
+#
+# Load with: sudo iptables-restore < iptables.rules
+# Save with: sudo iptables-save > iptables.rules
+#
+# To make persistent on Debian/Ubuntu:
+#   sudo apt install iptables-persistent
+#   sudo cp iptables.rules /etc/iptables/rules.v4
+
+*filter
+:INPUT ACCEPT [0:0]
+:FORWARD ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+:GPO_WEB - [0:0]
+
+# Allow loopback
+-A INPUT -i lo -j ACCEPT
+
+# Allow established connections
+-A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
+
+# Allow SSH from anywhere (modify if you want to restrict SSH too)
+-A INPUT -p tcp --dport 22 -j ACCEPT
+
+# GPO Web access rules - only allow from 202.152.255.0/24
+-A INPUT -p tcp --dport 8080 -j GPO_WEB
+-A GPO_WEB -s 202.152.255.0/24 -j ACCEPT
+-A GPO_WEB -j LOG --log-prefix "GPO-BLOCKED: "
+-A GPO_WEB -j DROP
+
+COMMIT
