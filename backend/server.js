@@ -7,6 +7,9 @@ const cors = require('cors');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
+const rateLimit = require('express-rate-limit');
+const { body, param, query, validationResult } = require('express-validator');
+const Redis = require('ioredis');
 
 const app = express();
 app.use(express.json());
@@ -14,6 +17,99 @@ app.use(cors({
   origin: process.env.FRONTEND_URL || 'http://localhost:3000',
   credentials: true
 }));
+
+// Rate limiting configurations
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 5, // 5 attempts per window
+  message: { error: 'Too many login attempts, please try again after 15 minutes' },
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: false
+});
+
+const generalLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 100, // 100 requests per window
+  message: { error: 'Too many requests, please try again later' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+const uploadLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 20, // 20 uploads per hour
+  message: { error: 'Upload limit exceeded, please try again later' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+// Apply general rate limiting to all routes
+app.use('/api/', generalLimiter);
+
+// Redis cache configuration (optional - gracefully degrades if Redis unavailable)
+let redis = null;
+const CACHE_TTL = 300; // 5 minutes default TTL
+
+try {
+  redis = new Redis({
+    host: process.env.REDIS_HOST || 'localhost',
+    port: process.env.REDIS_PORT || 6379,
+    password: process.env.REDIS_PASSWORD || undefined,
+    retryStrategy: (times) => {
+      if (times > 3) return null; // Stop retrying after 3 attempts
+      return Math.min(times * 100, 3000);
+    },
+    maxRetriesPerRequest: 1,
+    enableOfflineQueue: false
+  });
+  redis.on('error', (err) => {
+    console.warn('Redis connection error (cache disabled):', err.message);
+    redis = null;
+  });
+  redis.on('connect', () => console.log('Redis cache connected'));
+} catch (err) {
+  console.warn('Redis initialization failed (cache disabled):', err.message);
+}
+
+// Cache helper functions
+const cacheGet = async (key) => {
+  if (!redis) return null;
+  try {
+    const data = await redis.get(key);
+    return data ? JSON.parse(data) : null;
+  } catch (err) {
+    return null;
+  }
+};
+
+const cacheSet = async (key, data, ttl = CACHE_TTL) => {
+  if (!redis) return;
+  try {
+    await redis.setex(key, ttl, JSON.stringify(data));
+  } catch (err) {
+    // Silently fail - cache is optional
+  }
+};
+
+const cacheInvalidate = async (pattern) => {
+  if (!redis) return;
+  try {
+    const keys = await redis.keys(pattern);
+    if (keys.length > 0) await redis.del(...keys);
+  } catch (err) {
+    // Silently fail
+  }
+};
+
+// Validation error handler middleware
+const handleValidationErrors = (req, res, next) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ error: 'Validation failed', details: errors.array() });
+  }
+  next();
+};
 
 // Configure multer for file uploads with security
 const ALLOWED_MIME_TYPES = [
@@ -93,22 +189,30 @@ const logAudit = async (userId, action, entityType, entityId, oldValues = null, 
   }
 };
 
-app.post('/api/auth/login', async (req, res) => {
-  try {
-    const { username, password } = req.body;
-    const result = await pool.query('SELECT * FROM users WHERE username = $1 AND is_active = true', [username]);
-    if (result.rows.length === 0) return res.status(401).json({ error: 'Invalid credentials' });
-    const user = result.rows[0];
-    const valid = await bcrypt.compare(password, user.password_hash);
-    if (!valid) return res.status(401).json({ error: 'Invalid credentials' });
-    const accessToken = jwt.sign({ userId: user.id, username: user.username, role: user.role }, JWT_ACCESS_SECRET, { expiresIn: '15m' });
-    const refreshToken = crypto.randomBytes(64).toString('hex');
-    const hash = crypto.createHash('sha256').update(refreshToken).digest('hex');
-    await pool.query('INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, NOW() + INTERVAL \'7 days\')', [user.id, hash]);
-    await pool.query('UPDATE users SET last_login = NOW() WHERE id = $1', [user.id]);
-    res.json({ accessToken, refreshToken, expiresIn: 900, user: { id: user.id, username: user.username, role: user.role, fullName: user.full_name } });
-  } catch (err) { console.error(err); res.status(500).json({ error: 'Login failed' }); }
-});
+app.post('/api/auth/login',
+  loginLimiter,
+  [
+    body('username').trim().notEmpty().withMessage('Username is required').isLength({ max: 50 }),
+    body('password').notEmpty().withMessage('Password is required')
+  ],
+  handleValidationErrors,
+  async (req, res) => {
+    try {
+      const { username, password } = req.body;
+      const result = await pool.query('SELECT * FROM users WHERE username = $1 AND is_active = true', [username]);
+      if (result.rows.length === 0) return res.status(401).json({ error: 'Invalid credentials' });
+      const user = result.rows[0];
+      const valid = await bcrypt.compare(password, user.password_hash);
+      if (!valid) return res.status(401).json({ error: 'Invalid credentials' });
+      const accessToken = jwt.sign({ userId: user.id, username: user.username, role: user.role }, JWT_ACCESS_SECRET, { expiresIn: '15m' });
+      const refreshToken = crypto.randomBytes(64).toString('hex');
+      const hash = crypto.createHash('sha256').update(refreshToken).digest('hex');
+      await pool.query('INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, NOW() + INTERVAL \'7 days\')', [user.id, hash]);
+      await pool.query('UPDATE users SET last_login = NOW() WHERE id = $1', [user.id]);
+      res.json({ accessToken, refreshToken, expiresIn: 900, user: { id: user.id, username: user.username, role: user.role, fullName: user.full_name } });
+    } catch (err) { console.error(err); res.status(500).json({ error: 'Login failed' }); }
+  }
+);
 
 app.post('/api/auth/refresh', async (req, res) => {
   try {
@@ -365,39 +469,102 @@ app.get('/api/weekly-periods', async (req, res) => {
 
 app.get('/api/categories', async (req, res) => {
   try {
-    // Get all categories
-    const categoriesResult = await pool.query('SELECT * FROM categories WHERE is_active = true ORDER BY sort_order');
-    const categories = categoriesResult.rows;
+    // Check cache first
+    const cacheKey = 'categories:all';
+    const cached = await cacheGet(cacheKey);
+    if (cached) {
+      return res.json(cached);
+    }
 
-    // For each category, get its items with objects and PICs
-    for (const category of categories) {
-      // Get items for this category
-      const itemsResult = await pool.query(
-        'SELECT * FROM items WHERE category_id = $1 AND is_active = true ORDER BY sort_order',
-        [category.id]
-      );
-      category.items = itemsResult.rows;
+    // Fetch all data in 3 optimized queries instead of N+1
+    const [categoriesResult, itemsWithObjectsResult, picsResult] = await Promise.all([
+      // Query 1: All categories
+      pool.query('SELECT * FROM categories WHERE is_active = true ORDER BY sort_order'),
+      // Query 2: All items with their objects (single JOIN)
+      pool.query(`
+        SELECT
+          i.id as item_id, i.category_id, i.name as item_name, i.code as item_code,
+          i.description as item_description, i.weight as item_weight, i.sort_order as item_sort_order,
+          i.is_calculated,
+          o.id as object_id, o.name as object_name, o.code as object_code,
+          o.description as object_description, o.weight as object_weight,
+          o.target_score, o.sort_order as object_sort_order
+        FROM items i
+        LEFT JOIN objects o ON o.item_id = i.id AND o.is_active = true
+        WHERE i.is_active = true
+        ORDER BY i.sort_order, o.sort_order
+      `),
+      // Query 3: All PIC assignments
+      pool.query(`
+        SELECT DISTINCT pa.item_id, u.id as user_id, u.full_name, u.email
+        FROM pic_assignments pa
+        JOIN users u ON pa.user_id = u.id
+        WHERE pa.is_active = true AND u.is_active = true
+      `)
+    ]);
 
-      // For each item, get its objects and PICs
-      for (const item of category.items) {
-        // Get objects for this item
-        const objectsResult = await pool.query(
-          'SELECT * FROM objects WHERE item_id = $1 AND is_active = true ORDER BY sort_order',
-          [item.id]
-        );
-        item.objects = objectsResult.rows;
+    // Build maps for efficient lookup
+    const itemsMap = new Map();
+    const objectsByItem = new Map();
+    const picsByItem = new Map();
 
-        // Get PICs assigned to this item
-        const picsResult = await pool.query(
-          `SELECT DISTINCT u.id, u.full_name, u.email
-           FROM pic_assignments pa
-           JOIN users u ON pa.user_id = u.id
-           WHERE pa.item_id = $1 AND pa.is_active = true AND u.is_active = true`,
-          [item.id]
-        );
-        item.pics = picsResult.rows;
+    // Process items and objects
+    for (const row of itemsWithObjectsResult.rows) {
+      if (!itemsMap.has(row.item_id)) {
+        itemsMap.set(row.item_id, {
+          id: row.item_id,
+          category_id: row.category_id,
+          name: row.item_name,
+          code: row.item_code,
+          description: row.item_description,
+          weight: row.item_weight,
+          sort_order: row.item_sort_order,
+          is_calculated: row.is_calculated,
+          objects: [],
+          pics: []
+        });
+        objectsByItem.set(row.item_id, []);
+      }
+      if (row.object_id) {
+        objectsByItem.get(row.item_id).push({
+          id: row.object_id,
+          item_id: row.item_id,
+          name: row.object_name,
+          code: row.object_code,
+          description: row.object_description,
+          weight: row.object_weight,
+          target_score: row.target_score,
+          sort_order: row.object_sort_order
+        });
       }
     }
+
+    // Process PICs
+    for (const row of picsResult.rows) {
+      if (!picsByItem.has(row.item_id)) {
+        picsByItem.set(row.item_id, []);
+      }
+      picsByItem.get(row.item_id).push({
+        id: row.user_id,
+        full_name: row.full_name,
+        email: row.email
+      });
+    }
+
+    // Build final structure
+    const categories = categoriesResult.rows.map(category => ({
+      ...category,
+      items: Array.from(itemsMap.values())
+        .filter(item => item.category_id === category.id)
+        .map(item => ({
+          ...item,
+          objects: objectsByItem.get(item.id) || [],
+          pics: picsByItem.get(item.id) || []
+        }))
+    }));
+
+    // Cache the result
+    await cacheSet(cacheKey, categories);
 
     res.json(categories);
   } catch (err) {

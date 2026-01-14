@@ -2,6 +2,19 @@ import React, { useState, useEffect, useContext, createContext, useCallback, use
 import { LineChart, Line, XAxis, YAxis, ResponsiveContainer, AreaChart, Area, Tooltip } from 'recharts';
 
 // ============================================
+// REFACTORING NOTE
+// ============================================
+// This file has been partially refactored. The following modules have been
+// extracted and can be used in new code:
+//   - contexts/AuthContext.jsx - Auth context with JWT refresh
+//   - hooks/useApi.js - API helper with auto-refresh
+//   - components/common/CircularProgress.jsx
+//   - components/common/Modal.jsx
+//   - components/common/ScoreCard.jsx
+// See src/REFACTORING_GUIDE.md for the complete migration plan.
+// ============================================
+
+// ============================================
 // AUTH CONTEXT WITH JWT REFRESH TOKEN
 // ============================================
 const AuthContext = createContext(null);
