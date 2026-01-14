@@ -10,6 +10,8 @@ const fs = require('fs');
 const rateLimit = require('express-rate-limit');
 const { body, param, query, validationResult } = require('express-validator');
 const Redis = require('ioredis');
+const { authenticator } = require('otplib');
+const QRCode = require('qrcode');
 
 const app = express();
 app.use(express.json());
@@ -189,27 +191,90 @@ const logAudit = async (userId, action, entityType, entityId, oldValues = null, 
   }
 };
 
+// Helper function to log login attempts
+const logLoginAttempt = async (userId, status, failureReason, req) => {
+  try {
+    const ipAddress = req?.ip || req?.connection?.remoteAddress || null;
+    const userAgent = req?.get('user-agent') || null;
+    await pool.query(
+      'INSERT INTO login_history (user_id, ip_address, user_agent, status, failure_reason) VALUES ($1, $2, $3, $4, $5)',
+      [userId, ipAddress, userAgent, status, failureReason]
+    );
+  } catch (err) {
+    console.error('Login history log error:', err);
+  }
+};
+
 app.post('/api/auth/login',
   loginLimiter,
   [
     body('username').trim().notEmpty().withMessage('Username is required').isLength({ max: 50 }),
-    body('password').notEmpty().withMessage('Password is required')
+    body('password').notEmpty().withMessage('Password is required'),
+    body('mfaCode').optional().isLength({ min: 6, max: 6 }).withMessage('MFA code must be 6 digits')
   ],
   handleValidationErrors,
   async (req, res) => {
     try {
-      const { username, password } = req.body;
+      const { username, password, mfaCode } = req.body;
       const result = await pool.query('SELECT * FROM users WHERE username = $1 AND is_active = true', [username]);
-      if (result.rows.length === 0) return res.status(401).json({ error: 'Invalid credentials' });
+      if (result.rows.length === 0) {
+        await logLoginAttempt(null, 'failed', 'User not found', req);
+        return res.status(401).json({ error: 'Invalid credentials' });
+      }
       const user = result.rows[0];
       const valid = await bcrypt.compare(password, user.password_hash);
-      if (!valid) return res.status(401).json({ error: 'Invalid credentials' });
+      if (!valid) {
+        await logLoginAttempt(user.id, 'failed', 'Invalid password', req);
+        return res.status(401).json({ error: 'Invalid credentials' });
+      }
+
+      // Check if MFA is enabled
+      if (user.mfa_enabled && user.mfa_secret) {
+        if (!mfaCode) {
+          // MFA required but not provided - return partial auth
+          await logLoginAttempt(user.id, 'mfa_required', null, req);
+          return res.json({
+            mfaRequired: true,
+            userId: user.id,
+            message: 'MFA verification required'
+          });
+        }
+
+        // Verify MFA code
+        const isValidMfa = authenticator.verify({ token: mfaCode, secret: user.mfa_secret });
+        if (!isValidMfa) {
+          // Check backup codes
+          let usedBackupCode = false;
+          if (user.mfa_backup_codes && user.mfa_backup_codes.length > 0) {
+            const codeIndex = user.mfa_backup_codes.indexOf(mfaCode);
+            if (codeIndex !== -1) {
+              // Remove used backup code
+              const newBackupCodes = [...user.mfa_backup_codes];
+              newBackupCodes.splice(codeIndex, 1);
+              await pool.query('UPDATE users SET mfa_backup_codes = $1 WHERE id = $2', [newBackupCodes, user.id]);
+              usedBackupCode = true;
+            }
+          }
+          if (!usedBackupCode) {
+            await logLoginAttempt(user.id, 'mfa_failed', 'Invalid MFA code', req);
+            return res.status(401).json({ error: 'Invalid MFA code' });
+          }
+        }
+      }
+
+      // Successful login
       const accessToken = jwt.sign({ userId: user.id, username: user.username, role: user.role }, JWT_ACCESS_SECRET, { expiresIn: '15m' });
       const refreshToken = crypto.randomBytes(64).toString('hex');
       const hash = crypto.createHash('sha256').update(refreshToken).digest('hex');
       await pool.query('INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, NOW() + INTERVAL \'7 days\')', [user.id, hash]);
       await pool.query('UPDATE users SET last_login = NOW() WHERE id = $1', [user.id]);
-      res.json({ accessToken, refreshToken, expiresIn: 900, user: { id: user.id, username: user.username, role: user.role, fullName: user.full_name } });
+      await logLoginAttempt(user.id, 'success', null, req);
+      res.json({
+        accessToken,
+        refreshToken,
+        expiresIn: 900,
+        user: { id: user.id, username: user.username, role: user.role, fullName: user.full_name, mfaEnabled: user.mfa_enabled }
+      });
     } catch (err) { console.error(err); res.status(500).json({ error: 'Login failed' }); }
   }
 );
@@ -245,8 +310,382 @@ app.post('/api/auth/logout', authenticateToken, async (req, res) => {
 app.get('/api/auth/me', authenticateToken, async (req, res) => {
   try {
     const assignments = await pool.query('SELECT pa.*, i.name as item_name, i.code as item_code FROM pic_assignments pa JOIN items i ON pa.item_id = i.id WHERE pa.user_id = $1 AND pa.is_active = true', [req.user.id]);
-    res.json({ user: { id: req.user.id, username: req.user.username, email: req.user.email, fullName: req.user.full_name, role: req.user.role }, assignments: assignments.rows });
+    res.json({ user: { id: req.user.id, username: req.user.username, email: req.user.email, fullName: req.user.full_name, role: req.user.role, mfaEnabled: req.user.mfa_enabled || false }, assignments: assignments.rows });
   } catch (err) { res.status(500).json({ error: 'Failed' }); }
+});
+
+// ============================================
+// USER PROFILE ENDPOINTS
+// ============================================
+
+// Get detailed user profile with login history
+app.get('/api/profile', authenticateToken, async (req, res) => {
+  try {
+    const userId = req.user.id;
+
+    // Get user details
+    const userResult = await pool.query(
+      `SELECT id, username, email, full_name, role, is_active, last_login, created_at, updated_at,
+              mfa_enabled, mfa_verified_at,
+              CASE WHEN mfa_backup_codes IS NOT NULL THEN array_length(mfa_backup_codes, 1) ELSE 0 END as backup_codes_remaining
+       FROM users WHERE id = $1`,
+      [userId]
+    );
+
+    if (userResult.rows.length === 0) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const user = userResult.rows[0];
+
+    // Get recent login history (last 10)
+    const loginHistoryResult = await pool.query(
+      `SELECT login_at, ip_address, user_agent, status, failure_reason
+       FROM login_history WHERE user_id = $1 ORDER BY login_at DESC LIMIT 10`,
+      [userId]
+    );
+
+    // Get active sessions count
+    const sessionsResult = await pool.query(
+      `SELECT COUNT(*) as active_sessions FROM refresh_tokens
+       WHERE user_id = $1 AND is_revoked = false AND expires_at > NOW()`,
+      [userId]
+    );
+
+    res.json({
+      profile: {
+        id: user.id,
+        username: user.username,
+        email: user.email,
+        fullName: user.full_name,
+        role: user.role,
+        isActive: user.is_active,
+        lastLogin: user.last_login,
+        createdAt: user.created_at,
+        updatedAt: user.updated_at,
+        mfaEnabled: user.mfa_enabled || false,
+        mfaVerifiedAt: user.mfa_verified_at,
+        backupCodesRemaining: user.backup_codes_remaining || 0
+      },
+      loginHistory: loginHistoryResult.rows,
+      activeSessions: parseInt(sessionsResult.rows[0].active_sessions)
+    });
+  } catch (err) {
+    console.error('Profile error:', err);
+    res.status(500).json({ error: 'Failed to load profile' });
+  }
+});
+
+// Change password
+app.put('/api/profile/password',
+  authenticateToken,
+  [
+    body('currentPassword').notEmpty().withMessage('Current password is required'),
+    body('newPassword').isLength({ min: 8 }).withMessage('New password must be at least 8 characters'),
+    body('confirmPassword').custom((value, { req }) => value === req.body.newPassword).withMessage('Passwords do not match')
+  ],
+  handleValidationErrors,
+  async (req, res) => {
+    try {
+      const { currentPassword, newPassword } = req.body;
+      const userId = req.user.id;
+
+      // Get current password hash
+      const userResult = await pool.query('SELECT password_hash FROM users WHERE id = $1', [userId]);
+      if (userResult.rows.length === 0) {
+        return res.status(404).json({ error: 'User not found' });
+      }
+
+      // Verify current password
+      const valid = await bcrypt.compare(currentPassword, userResult.rows[0].password_hash);
+      if (!valid) {
+        return res.status(401).json({ error: 'Current password is incorrect' });
+      }
+
+      // Hash and update new password
+      const newHash = await bcrypt.hash(newPassword, 12);
+      await pool.query('UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2', [newHash, userId]);
+
+      // Revoke all refresh tokens (force re-login on all devices)
+      await pool.query('UPDATE refresh_tokens SET is_revoked = true WHERE user_id = $1', [userId]);
+
+      await logAudit(userId, 'password_change', 'user', userId, null, null, req);
+      res.json({ message: 'Password changed successfully. Please log in again.' });
+    } catch (err) {
+      console.error('Password change error:', err);
+      res.status(500).json({ error: 'Failed to change password' });
+    }
+  }
+);
+
+// Change email
+app.put('/api/profile/email',
+  authenticateToken,
+  [
+    body('newEmail').isEmail().withMessage('Valid email is required'),
+    body('password').notEmpty().withMessage('Password is required to change email')
+  ],
+  handleValidationErrors,
+  async (req, res) => {
+    try {
+      const { newEmail, password } = req.body;
+      const userId = req.user.id;
+
+      // Verify password
+      const userResult = await pool.query('SELECT password_hash, email FROM users WHERE id = $1', [userId]);
+      if (userResult.rows.length === 0) {
+        return res.status(404).json({ error: 'User not found' });
+      }
+
+      const valid = await bcrypt.compare(password, userResult.rows[0].password_hash);
+      if (!valid) {
+        return res.status(401).json({ error: 'Password is incorrect' });
+      }
+
+      // Check if email already exists
+      const existingEmail = await pool.query('SELECT id FROM users WHERE email = $1 AND id != $2', [newEmail, userId]);
+      if (existingEmail.rows.length > 0) {
+        return res.status(400).json({ error: 'Email already in use' });
+      }
+
+      const oldEmail = userResult.rows[0].email;
+      await pool.query('UPDATE users SET email = $1, updated_at = NOW() WHERE id = $2', [newEmail, userId]);
+
+      await logAudit(userId, 'email_change', 'user', userId, { email: oldEmail }, { email: newEmail }, req);
+      res.json({ message: 'Email updated successfully', email: newEmail });
+    } catch (err) {
+      console.error('Email change error:', err);
+      res.status(500).json({ error: 'Failed to change email' });
+    }
+  }
+);
+
+// ============================================
+// MFA ENDPOINTS
+// ============================================
+
+// Setup MFA - generate secret and QR code
+app.post('/api/profile/mfa/setup', authenticateToken, async (req, res) => {
+  try {
+    const userId = req.user.id;
+
+    // Check if MFA is already enabled
+    const userResult = await pool.query('SELECT mfa_enabled, username, email FROM users WHERE id = $1', [userId]);
+    if (userResult.rows.length === 0) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    if (userResult.rows[0].mfa_enabled) {
+      return res.status(400).json({ error: 'MFA is already enabled. Disable it first to set up again.' });
+    }
+
+    // Generate new secret
+    const secret = authenticator.generateSecret();
+    const user = userResult.rows[0];
+    const otpauth = authenticator.keyuri(user.email || user.username, 'GPO Dashboard', secret);
+
+    // Generate QR code
+    const qrCodeDataUrl = await QRCode.toDataURL(otpauth);
+
+    // Store secret temporarily (not enabled yet until verified)
+    await pool.query('UPDATE users SET mfa_secret = $1 WHERE id = $2', [secret, userId]);
+
+    res.json({
+      secret,
+      qrCode: qrCodeDataUrl,
+      otpauth,
+      message: 'Scan the QR code with your authenticator app, then verify with a code'
+    });
+  } catch (err) {
+    console.error('MFA setup error:', err);
+    res.status(500).json({ error: 'Failed to setup MFA' });
+  }
+});
+
+// Verify and enable MFA
+app.post('/api/profile/mfa/verify',
+  authenticateToken,
+  [
+    body('code').isLength({ min: 6, max: 6 }).withMessage('Code must be 6 digits')
+  ],
+  handleValidationErrors,
+  async (req, res) => {
+    try {
+      const { code } = req.body;
+      const userId = req.user.id;
+
+      // Get user's pending MFA secret
+      const userResult = await pool.query('SELECT mfa_secret, mfa_enabled FROM users WHERE id = $1', [userId]);
+      if (userResult.rows.length === 0) {
+        return res.status(404).json({ error: 'User not found' });
+      }
+
+      const { mfa_secret, mfa_enabled } = userResult.rows[0];
+
+      if (!mfa_secret) {
+        return res.status(400).json({ error: 'MFA setup not initiated. Call /api/profile/mfa/setup first.' });
+      }
+
+      if (mfa_enabled) {
+        return res.status(400).json({ error: 'MFA is already enabled' });
+      }
+
+      // Verify the code
+      const isValid = authenticator.verify({ token: code, secret: mfa_secret });
+      if (!isValid) {
+        return res.status(401).json({ error: 'Invalid verification code' });
+      }
+
+      // Generate backup codes
+      const backupCodes = [];
+      for (let i = 0; i < 10; i++) {
+        backupCodes.push(crypto.randomBytes(4).toString('hex').toUpperCase());
+      }
+
+      // Enable MFA
+      await pool.query(
+        'UPDATE users SET mfa_enabled = true, mfa_verified_at = NOW(), mfa_backup_codes = $1 WHERE id = $2',
+        [backupCodes, userId]
+      );
+
+      await logAudit(userId, 'mfa_enabled', 'user', userId, null, null, req);
+
+      res.json({
+        message: 'MFA enabled successfully',
+        backupCodes,
+        warning: 'Save these backup codes securely. They can only be viewed once!'
+      });
+    } catch (err) {
+      console.error('MFA verify error:', err);
+      res.status(500).json({ error: 'Failed to verify MFA' });
+    }
+  }
+);
+
+// Disable MFA
+app.delete('/api/profile/mfa',
+  authenticateToken,
+  [
+    body('password').notEmpty().withMessage('Password is required to disable MFA'),
+    body('code').optional().isLength({ min: 6, max: 6 }).withMessage('Code must be 6 digits')
+  ],
+  handleValidationErrors,
+  async (req, res) => {
+    try {
+      const { password, code } = req.body;
+      const userId = req.user.id;
+
+      // Get user
+      const userResult = await pool.query('SELECT password_hash, mfa_enabled, mfa_secret FROM users WHERE id = $1', [userId]);
+      if (userResult.rows.length === 0) {
+        return res.status(404).json({ error: 'User not found' });
+      }
+
+      const user = userResult.rows[0];
+
+      // Verify password
+      const valid = await bcrypt.compare(password, user.password_hash);
+      if (!valid) {
+        return res.status(401).json({ error: 'Password is incorrect' });
+      }
+
+      // If MFA is enabled, require MFA code or backup code
+      if (user.mfa_enabled && user.mfa_secret) {
+        if (!code) {
+          return res.status(400).json({ error: 'MFA code required to disable MFA' });
+        }
+        const isValid = authenticator.verify({ token: code, secret: user.mfa_secret });
+        if (!isValid) {
+          return res.status(401).json({ error: 'Invalid MFA code' });
+        }
+      }
+
+      // Disable MFA
+      await pool.query(
+        'UPDATE users SET mfa_enabled = false, mfa_secret = NULL, mfa_backup_codes = NULL, mfa_verified_at = NULL WHERE id = $1',
+        [userId]
+      );
+
+      await logAudit(userId, 'mfa_disabled', 'user', userId, null, null, req);
+
+      res.json({ message: 'MFA disabled successfully' });
+    } catch (err) {
+      console.error('MFA disable error:', err);
+      res.status(500).json({ error: 'Failed to disable MFA' });
+    }
+  }
+);
+
+// Regenerate backup codes
+app.post('/api/profile/mfa/backup-codes',
+  authenticateToken,
+  [
+    body('password').notEmpty().withMessage('Password is required'),
+    body('code').isLength({ min: 6, max: 6 }).withMessage('MFA code is required')
+  ],
+  handleValidationErrors,
+  async (req, res) => {
+    try {
+      const { password, code } = req.body;
+      const userId = req.user.id;
+
+      // Verify password and MFA
+      const userResult = await pool.query('SELECT password_hash, mfa_enabled, mfa_secret FROM users WHERE id = $1', [userId]);
+      if (userResult.rows.length === 0) {
+        return res.status(404).json({ error: 'User not found' });
+      }
+
+      const user = userResult.rows[0];
+
+      if (!user.mfa_enabled) {
+        return res.status(400).json({ error: 'MFA is not enabled' });
+      }
+
+      const validPassword = await bcrypt.compare(password, user.password_hash);
+      if (!validPassword) {
+        return res.status(401).json({ error: 'Password is incorrect' });
+      }
+
+      const validMfa = authenticator.verify({ token: code, secret: user.mfa_secret });
+      if (!validMfa) {
+        return res.status(401).json({ error: 'Invalid MFA code' });
+      }
+
+      // Generate new backup codes
+      const backupCodes = [];
+      for (let i = 0; i < 10; i++) {
+        backupCodes.push(crypto.randomBytes(4).toString('hex').toUpperCase());
+      }
+
+      await pool.query('UPDATE users SET mfa_backup_codes = $1 WHERE id = $2', [backupCodes, userId]);
+
+      await logAudit(userId, 'mfa_backup_codes_regenerated', 'user', userId, null, null, req);
+
+      res.json({
+        message: 'Backup codes regenerated',
+        backupCodes,
+        warning: 'Save these backup codes securely. They can only be viewed once!'
+      });
+    } catch (err) {
+      console.error('Backup codes error:', err);
+      res.status(500).json({ error: 'Failed to regenerate backup codes' });
+    }
+  }
+);
+
+// Logout all sessions
+app.post('/api/profile/logout-all', authenticateToken, async (req, res) => {
+  try {
+    const userId = req.user.id;
+
+    await pool.query('UPDATE refresh_tokens SET is_revoked = true WHERE user_id = $1', [userId]);
+    await logAudit(userId, 'logout_all_sessions', 'user', userId, null, null, req);
+
+    res.json({ message: 'All sessions have been logged out' });
+  } catch (err) {
+    console.error('Logout all error:', err);
+    res.status(500).json({ error: 'Failed to logout all sessions' });
+  }
 });
 
 app.get('/api/users', authenticateToken, requireRole('super_admin'), async (req, res) => {

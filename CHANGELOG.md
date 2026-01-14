@@ -6,6 +6,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.4.0] - 2026-01-14
+
+### Added - User Profile & MFA
+- **User Profile Page** - New profile management interface
+  - View account details and login history
+  - Change password with validation
+  - Change email with password confirmation
+  - View active sessions count
+  - Logout from all devices
+
+- **Multi-Factor Authentication (MFA)** - TOTP-based 2FA
+  - Setup with QR code for authenticator apps (Google Authenticator, Authy, etc.)
+  - Backup codes for account recovery (10 one-time codes)
+  - MFA verification during login
+  - Enable/disable MFA with password + code verification
+  - Regenerate backup codes
+
+- **Login History Tracking**
+  - Track login attempts (success, failed, mfa_required, mfa_failed)
+  - Record IP address and user agent
+  - Display recent login activity in profile
+
+### Database Changes
+- Added `mfa_secret`, `mfa_enabled`, `mfa_backup_codes`, `mfa_verified_at` to users table
+- Added `login_history` table for tracking login attempts
+- Added `email_change_requests` table for email verification flow
+
+---
+
 ## [1.3.0] - 2026-01-14
 
 ### Added - Security Hardening

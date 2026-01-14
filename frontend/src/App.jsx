@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useContext, createContext, useCallback, useRef } from 'react';
 import { LineChart, Line, XAxis, YAxis, ResponsiveContainer, AreaChart, Area, Tooltip } from 'recharts';
+import ProfileView from './components/views/ProfileView';
 
 // ============================================
 // REFACTORING NOTE
@@ -161,22 +162,30 @@ const AuthProvider = ({ children }) => {
   }, [refreshAccessToken, scheduleRefresh]);
 
   // Login
-  const login = async (username, password) => {
+  const login = async (username, password, mfaCode = null) => {
+    const body = { username, password };
+    if (mfaCode) body.mfaCode = mfaCode;
+
     const res = await fetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password })
+      body: JSON.stringify(body)
     });
-    
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Login failed');
-    }
-    
+
     const data = await res.json();
+
+    // Check if MFA is required
+    if (data.mfaRequired) {
+      return { mfaRequired: true };
+    }
+
+    if (!res.ok) {
+      throw new Error(data.error || 'Login failed');
+    }
+
     storeTokens(data.accessToken, data.refreshToken, data.user);
     scheduleRefresh(data.expiresIn);
-    
+
     return data.user;
   };
 
@@ -512,6 +521,7 @@ const Header = ({ user, onLogout, currentView, setCurrentView, api }) => {
     { key: 'users', label: 'Users', roles: ['super_admin'] },
     { key: 'admin', label: 'Admin', roles: ['admin', 'super_admin'] },
     { key: 'audit-trail', label: 'Audit Trail', roles: ['admin', 'super_admin'] },
+    { key: 'profile', label: 'Profile', roles: ['super_admin', 'admin', 'pic', 'viewer'] },
   ];
 
   // Poll for unread alerts every 30 seconds
@@ -1084,6 +1094,8 @@ const UsersView = ({ api }) => {
 const LoginPage = () => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [mfaCode, setMfaCode] = useState('');
+  const [mfaRequired, setMfaRequired] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const { login } = useAuth();
@@ -1092,13 +1104,31 @@ const LoginPage = () => {
     e.preventDefault();
     setError('');
     setLoading(true);
-    
+
     try {
-      await login(username, password);
+      const result = await login(username, password, mfaRequired ? mfaCode : null);
+      if (result?.mfaRequired) {
+        setMfaRequired(true);
+        setLoading(false);
+        return;
+      }
     } catch (err) {
       setError(err.message);
+      if (err.message.includes('MFA')) {
+        // Keep MFA screen visible on MFA errors
+      } else {
+        setMfaRequired(false);
+        setMfaCode('');
+      }
     }
     setLoading(false);
+  };
+
+  const handleBackToLogin = () => {
+    setMfaRequired(false);
+    setMfaCode('');
+    setPassword('');
+    setError('');
   };
 
   return (
@@ -1118,55 +1148,105 @@ const LoginPage = () => {
         </div>
 
         <div className="bg-gray-900/50 backdrop-blur-xl rounded-2xl border border-gray-800 p-8 shadow-2xl">
-          <h2 className="text-xl font-semibold text-white mb-6">Sign In</h2>
-          
-          {error && <div className="mb-4 p-3 bg-red-500/20 border border-red-500/50 rounded-lg text-red-400 text-sm">{error}</div>}
+          {!mfaRequired ? (
+            <>
+              <h2 className="text-xl font-semibold text-white mb-6">Sign In</h2>
 
-          <form onSubmit={handleSubmit} className="space-y-5">
-            <div>
-              <label className="block text-sm text-gray-400 mb-2">Username</label>
-              <input
-                type="text"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                className="w-full px-4 py-3 bg-gray-800/50 border border-gray-700 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-colors"
-                placeholder="Enter your username"
-                required
-              />
-            </div>
-            
-            <div>
-              <label className="block text-sm text-gray-400 mb-2">Password</label>
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full px-4 py-3 bg-gray-800/50 border border-gray-700 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-colors"
-                placeholder="Enter your password"
-                required
-              />
-            </div>
+              {error && <div className="mb-4 p-3 bg-red-500/20 border border-red-500/50 rounded-lg text-red-400 text-sm">{error}</div>}
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-3 bg-gradient-to-r from-blue-500 to-cyan-500 text-white font-semibold rounded-xl hover:from-blue-600 hover:to-cyan-600 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 focus:ring-offset-gray-900 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {loading ? (
-                <span className="flex items-center justify-center gap-2">
-                  <svg className="animate-spin h-5 w-5" viewBox="0 0 24 24">
-                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
-                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+              <form onSubmit={handleSubmit} className="space-y-5">
+                <div>
+                  <label className="block text-sm text-gray-400 mb-2">Username</label>
+                  <input
+                    type="text"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    className="w-full px-4 py-3 bg-gray-800/50 border border-gray-700 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-colors"
+                    placeholder="Enter your username"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm text-gray-400 mb-2">Password</label>
+                  <input
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full px-4 py-3 bg-gray-800/50 border border-gray-700 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-colors"
+                    placeholder="Enter your password"
+                    required
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-3 bg-gradient-to-r from-blue-500 to-cyan-500 text-white font-semibold rounded-xl hover:from-blue-600 hover:to-cyan-600 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 focus:ring-offset-gray-900 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {loading ? (
+                    <span className="flex items-center justify-center gap-2">
+                      <svg className="animate-spin h-5 w-5" viewBox="0 0 24 24">
+                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                      </svg>
+                      Signing in...
+                    </span>
+                  ) : 'Sign In'}
+                </button>
+              </form>
+            </>
+          ) : (
+            <>
+              <div className="text-center mb-6">
+                <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-blue-500/20 mb-3">
+                  <svg className="w-6 h-6 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
                   </svg>
-                  Signing in...
-                </span>
-              ) : 'Sign In'}
-            </button>
-          </form>
+                </div>
+                <h2 className="text-xl font-semibold text-white">Two-Factor Authentication</h2>
+                <p className="text-sm text-gray-400 mt-1">Enter the code from your authenticator app</p>
+              </div>
+
+              {error && <div className="mb-4 p-3 bg-red-500/20 border border-red-500/50 rounded-lg text-red-400 text-sm">{error}</div>}
+
+              <form onSubmit={handleSubmit} className="space-y-5">
+                <div>
+                  <input
+                    type="text"
+                    value={mfaCode}
+                    onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    className="w-full px-4 py-4 bg-gray-800/50 border border-gray-700 rounded-xl text-white text-center text-2xl tracking-widest placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-colors"
+                    placeholder="000000"
+                    maxLength={6}
+                    autoFocus
+                    required
+                  />
+                  <p className="text-xs text-gray-500 mt-2 text-center">Or enter a backup code</p>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading || mfaCode.length < 6}
+                  className="w-full py-3 bg-gradient-to-r from-blue-500 to-cyan-500 text-white font-semibold rounded-xl hover:from-blue-600 hover:to-cyan-600 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 focus:ring-offset-gray-900 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {loading ? 'Verifying...' : 'Verify'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleBackToLogin}
+                  className="w-full py-2 text-gray-400 hover:text-white text-sm transition-colors"
+                >
+                  Back to login
+                </button>
+              </form>
+            </>
+          )}
 
           <div className="mt-6 pt-6 border-t border-gray-800">
             <p className="text-xs text-gray-500 text-center">
-              GPO Security Posture Dashboard v2.0 
+              GPO Security Posture Dashboard v2.0
             </p>
           </div>
         </div>
@@ -3479,6 +3559,7 @@ function GPODashboardApp() {
         {currentView === 'users' && user.role === 'super_admin' && <UsersView api={api} />}
         {currentView === 'admin' && ['admin', 'super_admin'].includes(user.role) && <AdminView api={api} user={user} />}
         {currentView === 'audit-trail' && ['admin', 'super_admin'].includes(user.role) && <AuditTrailView api={api} />}
+        {currentView === 'profile' && <ProfileView api={api} />}
 
         <footer className="border-t border-gray-800 mt-12">
           <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between text-sm text-gray-500">
