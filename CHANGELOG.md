@@ -4,9 +4,11 @@ All notable changes to the GPO Dashboard project will be documented in this file
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+---
 
-### Added
+## [1.3.0] - 2026-01-14
+
+### Added - Security Hardening
 - **WAF (Web Application Firewall)** - OWASP ModSecurity with Core Rule Set
   - SQL Injection protection
   - XSS (Cross-Site Scripting) protection
@@ -19,14 +21,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **iptables Firewall Rules** - Network-level access restriction
   - Restricts web application (port 8080) to 202.152.255.0/24 only
   - Does NOT affect SSH or other services
-  - Includes setup and removal scripts
+  - Includes setup and removal scripts (`security/iptables-rules.sh`)
   - Logging of blocked connection attempts
 
+### Changed
+- Docker architecture now includes WAF as reverse proxy
+- Frontend container no longer exposed directly (internal only)
+- Traffic flow: Internet → iptables → WAF :8080 → Frontend → Backend
+
+---
+
+## [1.2.0] - 2026-01-14
+
+### Added - Performance & Architecture
 - **Redis Caching** - Performance improvement
   - Categories endpoint caching (5 min TTL)
   - Graceful degradation if Redis unavailable
+  - Redis service added to docker-compose
 
-- **Rate Limiting** - API-level protection
+- **Rate Limiting** - API-level protection (express-rate-limit)
   - Login endpoint: 5 attempts per 15 minutes
   - General API: 100 requests per 15 minutes
   - File uploads: 20 per hour
@@ -35,7 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - Login endpoint validation
   - Framework ready for additional endpoints
 
-- **Database Indexes** - Performance optimization
+- **Database Indexes** - Performance optimization (`database/add_indexes.sql`)
   - 11 new indexes for common query patterns
   - Composite indexes for frequently joined tables
 
@@ -43,22 +56,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - Reduced from ~300 queries to 3 parallel queries
 
 - **Frontend Refactoring Foundation**
-  - Extracted AuthContext to separate module
-  - Extracted useApi hook
-  - Extracted common UI components
-  - Created refactoring guide for completion
+  - Extracted `contexts/AuthContext.jsx`
+  - Extracted `hooks/useApi.js`
+  - Extracted common UI components (`components/common/`)
+  - Created `REFACTORING_GUIDE.md` for completion
 
-### Changed
-- Docker architecture now includes WAF as reverse proxy
-- Frontend container no longer exposed directly (internal only)
+---
 
-### Security
-- Row-Level Security (RLS) enforced at database level
-- JWT tokens sent via Authorization header only
-- File uploads validated (MIME type whitelist, 10MB limit)
-- CORS restricted to configured FRONTEND_URL only
+## [1.1.0] - 2026-01-14
 
-## [1.0.0] - Previous Release
+### Security - Critical Fixes
+- **Row-Level Security (RLS)** enforced at database level
+- **JWT tokens** sent via Authorization header only (not in URL)
+- **File uploads** validated with MIME type whitelist and 10MB limit
+- **CORS** restricted to configured FRONTEND_URL only
+- **.env files** properly excluded from git
+
+---
+
+## [1.0.0] - Initial Release
 
 ### Added
 - Initial GPO Dashboard implementation
@@ -68,3 +84,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Audit trail logging
 - Bulk asset upload support
 - Evidence file upload system
+- JWT authentication with refresh tokens
+- Role-based access control (super_admin, admin, pic, viewer)
