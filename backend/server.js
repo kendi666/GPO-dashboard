@@ -640,6 +640,207 @@ app.put('/api/assets/bulk-status', authenticateToken, requireRole('pic'), async 
   }
 });
 
+// Single asset dismantle request
+app.post('/api/assets/dismantle-request', authenticateToken, requireRole('pic'), async (req, res) => {
+  try {
+    const { assetId, reason } = req.body;
+
+    if (!assetId || !reason) {
+      return res.status(400).json({ error: 'Asset ID and reason are required' });
+    }
+
+    // Get asset info
+    const assetInfo = await pool.query('SELECT hostname, ip_address FROM assets WHERE id = $1', [assetId]);
+    if (assetInfo.rows.length === 0) {
+      return res.status(404).json({ error: 'Asset not found' });
+    }
+
+    // Create dismantle request using asset_submissions table
+    const result = await pool.query(
+      `INSERT INTO asset_submissions (submitted_by, submission_type, submission_data, status)
+       VALUES ($1, 'dismantle', $2, 'pending') RETURNING *`,
+      [req.user.id, JSON.stringify({
+        assetId,
+        hostname: assetInfo.rows[0].hostname,
+        ip_address: assetInfo.rows[0].ip_address,
+        reason
+      })]
+    );
+
+    // Notify admins
+    const admins = await pool.query("SELECT id FROM users WHERE role IN ('admin', 'super_admin') AND is_active = true");
+    for (const admin of admins.rows) {
+      await pool.query(
+        `INSERT INTO alerts (user_id, alert_type, title, message) VALUES ($1, $2, $3, $4)`,
+        [admin.id, 'request', 'Asset Dismantle Request', `${req.user.full_name} requested to dismantle ${assetInfo.rows[0].hostname}: ${reason.substring(0, 100)}`]
+      );
+    }
+
+    // Audit log
+    await logAudit(req.user.id, 'create', 'dismantle_request', result.rows[0].id, null, {
+      asset: assetInfo.rows[0].hostname,
+      reason
+    }, req);
+
+    res.status(201).json({ message: 'Dismantle request submitted', request: result.rows[0] });
+  } catch (err) {
+    console.error('Dismantle request error:', err);
+    res.status(500).json({ error: 'Failed to submit dismantle request' });
+  }
+});
+
+// Bulk asset dismantle request
+app.post('/api/assets/bulk-dismantle-request', authenticateToken, requireRole('pic'), async (req, res) => {
+  try {
+    const { assetIds, reason } = req.body;
+
+    if (!assetIds || !Array.isArray(assetIds) || assetIds.length === 0) {
+      return res.status(400).json({ error: 'No assets selected' });
+    }
+
+    if (!reason || !reason.trim()) {
+      return res.status(400).json({ error: 'Reason is required' });
+    }
+
+    // Get asset info for all selected assets
+    const assetsInfo = await pool.query(
+      'SELECT id, hostname, ip_address FROM assets WHERE id = ANY($1)',
+      [assetIds]
+    );
+
+    if (assetsInfo.rows.length === 0) {
+      return res.status(404).json({ error: 'No valid assets found' });
+    }
+
+    // Create bulk dismantle request
+    const result = await pool.query(
+      `INSERT INTO asset_submissions (submitted_by, submission_type, submission_data, status)
+       VALUES ($1, 'bulk_dismantle', $2, 'pending') RETURNING *`,
+      [req.user.id, JSON.stringify({
+        assets: assetsInfo.rows.map(a => ({
+          id: a.id,
+          hostname: a.hostname,
+          ip_address: a.ip_address
+        })),
+        reason
+      })]
+    );
+
+    // Notify admins
+    const hostnames = assetsInfo.rows.map(a => a.hostname).join(', ');
+    const admins = await pool.query("SELECT id FROM users WHERE role IN ('admin', 'super_admin') AND is_active = true");
+    for (const admin of admins.rows) {
+      await pool.query(
+        `INSERT INTO alerts (user_id, alert_type, title, message) VALUES ($1, $2, $3, $4)`,
+        [admin.id, 'request', 'Bulk Dismantle Request', `${req.user.full_name} requested to dismantle ${assetsInfo.rows.length} assets: ${hostnames.substring(0, 100)}${hostnames.length > 100 ? '...' : ''}`]
+      );
+    }
+
+    // Audit log
+    await logAudit(req.user.id, 'create', 'bulk_dismantle_request', result.rows[0].id, null, {
+      asset_count: assetsInfo.rows.length,
+      assets: assetsInfo.rows.map(a => a.hostname),
+      reason
+    }, req);
+
+    res.status(201).json({ message: `Dismantle request for ${assetsInfo.rows.length} assets submitted`, request: result.rows[0] });
+  } catch (err) {
+    console.error('Bulk dismantle request error:', err);
+    res.status(500).json({ error: 'Failed to submit bulk dismantle request' });
+  }
+});
+
+// Get dismantle requests (admin)
+app.get('/api/admin/dismantle-requests', authenticateToken, requireRole('admin', 'super_admin'), async (req, res) => {
+  try {
+    const { status } = req.query;
+    let query = `
+      SELECT s.*, u.full_name as requester_name, ru.full_name as reviewer_name
+      FROM asset_submissions s
+      JOIN users u ON s.submitted_by = u.id
+      LEFT JOIN users ru ON s.reviewed_by = ru.id
+      WHERE s.submission_type IN ('dismantle', 'bulk_dismantle')
+    `;
+    const params = [];
+    if (status) {
+      query += ' AND s.status = $1';
+      params.push(status);
+    }
+    query += ' ORDER BY s.created_at DESC';
+
+    const result = await pool.query(query, params);
+    res.json(result.rows);
+  } catch (err) {
+    console.error('Get dismantle requests error:', err);
+    res.status(500).json({ error: 'Failed to load dismantle requests' });
+  }
+});
+
+// Approve/reject dismantle request (admin)
+app.put('/api/admin/dismantle-requests/:id', authenticateToken, requireRole('admin', 'super_admin'), async (req, res) => {
+  try {
+    const { status, reviewNotes } = req.body;
+    const requestId = req.params.id;
+
+    if (!['approved', 'rejected'].includes(status)) {
+      return res.status(400).json({ error: 'Invalid status' });
+    }
+
+    // Get request details
+    const requestResult = await pool.query(
+      'SELECT * FROM asset_submissions WHERE id = $1',
+      [requestId]
+    );
+
+    if (requestResult.rows.length === 0) {
+      return res.status(404).json({ error: 'Request not found' });
+    }
+
+    const request = requestResult.rows[0];
+    const submissionData = request.submission_data;
+
+    // Update request status
+    await pool.query(
+      'UPDATE asset_submissions SET status = $1, reviewed_by = $2, reviewed_at = NOW(), review_notes = $3 WHERE id = $4',
+      [status, req.user.id, reviewNotes || '', requestId]
+    );
+
+    // If approved, deactivate the asset(s)
+    if (status === 'approved') {
+      if (request.submission_type === 'dismantle') {
+        await pool.query('UPDATE assets SET is_active = false WHERE id = $1', [submissionData.assetId]);
+      } else if (request.submission_type === 'bulk_dismantle') {
+        const assetIds = submissionData.assets.map(a => a.id);
+        await pool.query('UPDATE assets SET is_active = false WHERE id = ANY($1)', [assetIds]);
+      }
+    }
+
+    // Notify requester
+    const statusText = status === 'approved' ? 'approved' : 'rejected';
+    const assetInfo = request.submission_type === 'dismantle'
+      ? submissionData.hostname
+      : `${submissionData.assets.length} assets`;
+
+    await pool.query(
+      `INSERT INTO alerts (user_id, alert_type, title, message) VALUES ($1, $2, $3, $4)`,
+      [request.submitted_by, 'request', `Dismantle Request ${statusText.charAt(0).toUpperCase() + statusText.slice(1)}`,
+       `Your request to dismantle ${assetInfo} has been ${statusText}${reviewNotes ? ': ' + reviewNotes : ''}`]
+    );
+
+    // Audit log
+    await logAudit(req.user.id, status === 'approved' ? 'approve' : 'reject', 'dismantle_request', requestId,
+      { status: 'pending' },
+      { status, review_notes: reviewNotes, assets: assetInfo },
+      req
+    );
+
+    res.json({ message: `Dismantle request ${statusText}` });
+  } catch (err) {
+    console.error('Process dismantle request error:', err);
+    res.status(500).json({ error: 'Failed to process request' });
+  }
+});
+
 // Evidence upload endpoint
 app.post('/api/evidence/upload', authenticateToken, requireRole('pic'), upload.single('file'), async (req, res) => {
   try {

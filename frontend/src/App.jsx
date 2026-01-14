@@ -1178,6 +1178,8 @@ const PICTasksView = ({ api, user }) => {
   const [evidenceList, setEvidenceList] = useState([]);
   const [selectedAssets, setSelectedAssets] = useState(new Set());
   const [bulkActionOpen, setBulkActionOpen] = useState(false);
+  const [dismantleModal, setDismantleModal] = useState({ show: false, asset: null });
+  const [dismantleReason, setDismantleReason] = useState('');
 
   useEffect(() => {
     loadAssignments();
@@ -1388,6 +1390,72 @@ const PICTasksView = ({ api, user }) => {
     setSelectedAssets(new Set());
   }, [selectedObject, selectedWeek]);
 
+  // Asset deletion/dismantle request
+  const openDismantleModal = (asset) => {
+    setDismantleModal({ show: true, asset });
+    setDismantleReason('');
+  };
+
+  const closeDismantleModal = () => {
+    setDismantleModal({ show: false, asset: null });
+    setDismantleReason('');
+  };
+
+  const handleDismantleRequest = async () => {
+    if (!dismantleReason.trim()) {
+      alert('Please provide a reason for the dismantle request');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await api.fetch('/api/assets/dismantle-request', {
+        method: 'POST',
+        body: JSON.stringify({
+          assetId: dismantleModal.asset.id,
+          reason: dismantleReason
+        })
+      });
+      alert('Dismantle request submitted successfully. Waiting for admin approval.');
+      closeDismantleModal();
+    } catch (error) {
+      console.error('Dismantle request failed:', error);
+      alert('Failed to submit request: ' + error.message);
+    }
+    setSaving(false);
+  };
+
+  // Bulk dismantle request
+  const handleBulkDismantleRequest = async () => {
+    if (selectedAssets.size === 0) {
+      alert('No assets selected');
+      return;
+    }
+
+    const reason = prompt(`Enter reason for dismantling ${selectedAssets.size} asset(s):`);
+    if (!reason || !reason.trim()) {
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await api.fetch('/api/assets/bulk-dismantle-request', {
+        method: 'POST',
+        body: JSON.stringify({
+          assetIds: Array.from(selectedAssets),
+          reason: reason
+        })
+      });
+      alert(`Dismantle request for ${selectedAssets.size} assets submitted. Waiting for admin approval.`);
+      setSelectedAssets(new Set());
+      setBulkActionOpen(false);
+    } catch (error) {
+      console.error('Bulk dismantle request failed:', error);
+      alert('Failed to submit request: ' + error.message);
+    }
+    setSaving(false);
+  };
+
   if (loading) {
     return <div className="flex justify-center py-20"><div className="animate-spin w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full" /></div>;
   }
@@ -1434,7 +1502,7 @@ const PICTasksView = ({ api, user }) => {
               <h3 className="text-sm font-medium text-gray-400 uppercase mb-3">Week</h3>
               <select
                 value={selectedWeek?.id || ''}
-                onChange={(e) => setSelectedWeek(weeklyPeriods.find(w => w.id === e.target.value))}
+                onChange={(e) => setSelectedWeek(weeklyPeriods.find(w => w.id === parseInt(e.target.value)))}
                 className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-white text-sm"
               >
                 {weeklyPeriods.map(week => (
@@ -1554,9 +1622,15 @@ const PICTasksView = ({ api, user }) => {
                           </button>
                           <button
                             onClick={() => handleBulkStatusChange('na')}
-                            className="w-full px-4 py-2 text-left text-sm hover:bg-gray-700 text-gray-400 flex items-center gap-2 border-t border-gray-700"
+                            className="w-full px-4 py-2 text-left text-sm hover:bg-gray-700 text-gray-400 flex items-center gap-2"
                           >
                             <span>❌</span> Mark as N/A
+                          </button>
+                          <button
+                            onClick={handleBulkDismantleRequest}
+                            className="w-full px-4 py-2 text-left text-sm hover:bg-gray-700 text-red-400 flex items-center gap-2 border-t border-gray-700"
+                          >
+                            <span>🗑️</span> Request Dismantle
                           </button>
                         </div>
                       )}
@@ -1586,12 +1660,13 @@ const PICTasksView = ({ api, user }) => {
                       <th className="px-4 py-3">Status</th>
                       <th className="px-4 py-3">Evidence</th>
                       <th className="px-4 py-3">Notes</th>
+                      <th className="px-4 py-3">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-700">
                     {assets.length === 0 ? (
                       <tr>
-                        <td colSpan="8" className="px-4 py-8 text-center text-gray-500">
+                        <td colSpan="9" className="px-4 py-8 text-center text-gray-500">
                           No assets found for this object. Contact admin to add assets.
                         </td>
                       </tr>
@@ -1656,6 +1731,15 @@ const PICTasksView = ({ api, user }) => {
                               defaultValue={asset.notes || ''}
                               className="bg-transparent border-0 text-sm text-gray-400 placeholder-gray-600 w-full focus:outline-none focus:text-white"
                             />
+                          </td>
+                          <td className="px-4 py-3">
+                            <button
+                              onClick={() => openDismantleModal(asset)}
+                              className="text-red-400 hover:text-red-300 text-sm"
+                              title="Request to dismantle this asset"
+                            >
+                              🗑️ Dismantle
+                            </button>
                           </td>
                         </tr>
                       ))
@@ -1822,6 +1906,59 @@ const PICTasksView = ({ api, user }) => {
           </div>
         </div>
       )}
+
+      {/* Dismantle Request Modal */}
+      {dismantleModal.show && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-gray-800 rounded-xl border border-gray-700 p-6 max-w-md w-full mx-4">
+            <div className="flex justify-between items-center mb-4">
+              <h3 className="text-xl font-bold text-white">🗑️ Request Asset Dismantle</h3>
+              <button onClick={closeDismantleModal} className="text-gray-400 hover:text-white text-2xl">&times;</button>
+            </div>
+
+            <div className="mb-4 p-3 bg-gray-700/50 rounded-lg">
+              <div className="text-sm text-gray-400">Asset to dismantle:</div>
+              <div className="text-white font-medium">{dismantleModal.asset?.hostname}</div>
+              <div className="text-sm text-gray-500">{dismantleModal.asset?.ip_address}</div>
+            </div>
+
+            <div className="mb-4">
+              <label className="block text-sm font-medium text-gray-300 mb-2">
+                Reason for dismantle <span className="text-red-400">*</span>
+              </label>
+              <textarea
+                value={dismantleReason}
+                onChange={(e) => setDismantleReason(e.target.value)}
+                rows="3"
+                placeholder="e.g., Server decommissioned, Hardware replaced, Migrated to cloud..."
+                className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded-lg text-white text-sm placeholder-gray-500"
+              />
+            </div>
+
+            <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-lg mb-4">
+              <div className="text-amber-400 text-sm">
+                ⚠️ This request will be sent to Admin for approval. The asset will not be deleted until approved.
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-3">
+              <button
+                onClick={closeDismantleModal}
+                className="px-4 py-2 bg-gray-700 text-white rounded-lg hover:bg-gray-600"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleDismantleRequest}
+                disabled={saving || !dismantleReason.trim()}
+                className="px-4 py-2 bg-red-500 text-white rounded-lg hover:bg-red-600 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {saving ? 'Submitting...' : 'Submit Request'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -1838,6 +1975,8 @@ const AdminView = ({ api, user }) => {
   const [uploading, setUploading] = useState(false);
   const [uploadFile, setUploadFile] = useState(null);
   const [assetCategory, setAssetCategory] = useState('server');
+  const [dismantleRequests, setDismantleRequests] = useState([]);
+  const [processingRequest, setProcessingRequest] = useState(null);
 
   // Targets state
   const [targets, setTargets] = useState([]);
@@ -1853,6 +1992,7 @@ const AdminView = ({ api, user }) => {
     loadRequests();
     loadAssets();
     loadSegments();
+    loadDismantleRequests();
   }, []);
 
   const loadRequests = async () => {
@@ -1863,6 +2003,32 @@ const AdminView = ({ api, user }) => {
       console.error('Failed to load requests:', error);
     }
     setLoading(false);
+  };
+
+  const loadDismantleRequests = async () => {
+    try {
+      const data = await api.fetch('/api/admin/dismantle-requests');
+      setDismantleRequests(data);
+    } catch (error) {
+      console.error('Failed to load dismantle requests:', error);
+    }
+  };
+
+  const handleDismantleRequestAction = async (requestId, status, reviewNotes = '') => {
+    setProcessingRequest(requestId);
+    try {
+      await api.fetch(`/api/admin/dismantle-requests/${requestId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ status, reviewNotes })
+      });
+      alert(`Request ${status} successfully`);
+      await loadDismantleRequests();
+      await loadAssets();
+    } catch (error) {
+      console.error('Failed to process request:', error);
+      alert('Failed to process request: ' + error.message);
+    }
+    setProcessingRequest(null);
   };
 
   const loadAssets = async () => {
@@ -2025,6 +2191,20 @@ const AdminView = ({ api, user }) => {
           Requests {requests.filter(r => r.status === 'pending').length > 0 && (
             <span className="ml-2 px-2 py-0.5 bg-red-500 text-white text-xs rounded-full">
               {requests.filter(r => r.status === 'pending').length}
+            </span>
+          )}
+        </button>
+        <button
+          onClick={() => setActiveTab('dismantle')}
+          className={`px-4 py-2 font-medium transition-colors ${
+            activeTab === 'dismantle'
+              ? 'text-blue-400 border-b-2 border-blue-400'
+              : 'text-gray-400 hover:text-white'
+          }`}
+        >
+          Dismantle Requests {dismantleRequests.filter(r => r.status === 'pending').length > 0 && (
+            <span className="ml-2 px-2 py-0.5 bg-red-500 text-white text-xs rounded-full">
+              {dismantleRequests.filter(r => r.status === 'pending').length}
             </span>
           )}
         </button>
@@ -2239,6 +2419,114 @@ const AdminView = ({ api, user }) => {
                     </td>
                   </tr>
                 ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Dismantle Requests Tab */}
+      {activeTab === 'dismantle' && (
+        <div className="bg-gray-800/50 rounded-xl border border-gray-700 overflow-hidden">
+          <div className="px-6 py-4 border-b border-gray-700">
+            <h3 className="text-lg font-bold text-white">Asset Dismantle Requests</h3>
+            <p className="text-sm text-gray-400">Review and approve asset decommissioning requests from PICs</p>
+          </div>
+          <table className="w-full">
+            <thead>
+              <tr className="text-left text-xs text-gray-400 uppercase border-b border-gray-700">
+                <th className="px-6 py-4">Requester</th>
+                <th className="px-6 py-4">Asset(s)</th>
+                <th className="px-6 py-4">Reason</th>
+                <th className="px-6 py-4">Date</th>
+                <th className="px-6 py-4">Status</th>
+                <th className="px-6 py-4">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-700">
+              {dismantleRequests.length === 0 ? (
+                <tr>
+                  <td colSpan="6" className="px-6 py-8 text-center text-gray-500">
+                    No dismantle requests
+                  </td>
+                </tr>
+              ) : (
+                dismantleRequests.map(req => {
+                  const data = req.submission_data;
+                  const isBulk = req.submission_type === 'bulk_dismantle';
+                  const assetDisplay = isBulk
+                    ? `${data.assets?.length} assets: ${data.assets?.map(a => a.hostname).join(', ').substring(0, 50)}${data.assets?.map(a => a.hostname).join(', ').length > 50 ? '...' : ''}`
+                    : `${data.hostname} (${data.ip_address})`;
+
+                  return (
+                    <tr key={req.id} className="hover:bg-gray-700/30">
+                      <td className="px-6 py-4 text-white">{req.requester_name}</td>
+                      <td className="px-6 py-4">
+                        <div className="text-white font-medium">
+                          {isBulk && <span className="text-xs bg-purple-500/20 text-purple-400 px-2 py-0.5 rounded mr-2">Bulk</span>}
+                          {assetDisplay}
+                        </div>
+                        {isBulk && data.assets && (
+                          <details className="mt-1">
+                            <summary className="text-xs text-gray-500 cursor-pointer hover:text-gray-400">View all assets</summary>
+                            <ul className="mt-1 text-xs text-gray-400 pl-2">
+                              {data.assets.map((a, i) => (
+                                <li key={i}>{a.hostname} - {a.ip_address}</li>
+                              ))}
+                            </ul>
+                          </details>
+                        )}
+                      </td>
+                      <td className="px-6 py-4 text-gray-400 max-w-xs">
+                        <div className="truncate" title={data.reason}>{data.reason}</div>
+                      </td>
+                      <td className="px-6 py-4 text-gray-400 text-sm">
+                        {new Date(req.created_at).toLocaleDateString()}
+                      </td>
+                      <td className="px-6 py-4">
+                        <span className={`px-2 py-1 rounded text-xs ${
+                          req.status === 'pending' ? 'bg-amber-500/20 text-amber-400' :
+                          req.status === 'approved' ? 'bg-emerald-500/20 text-emerald-400' :
+                          'bg-red-500/20 text-red-400'
+                        }`}>
+                          {req.status}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4">
+                        {req.status === 'pending' ? (
+                          <div className="flex gap-2">
+                            <button
+                              onClick={() => {
+                                if (confirm(`Approve dismantling ${isBulk ? data.assets.length + ' assets' : data.hostname}? This will deactivate the asset(s).`)) {
+                                  handleDismantleRequestAction(req.id, 'approved');
+                                }
+                              }}
+                              disabled={processingRequest === req.id}
+                              className="px-3 py-1 bg-emerald-500/20 text-emerald-400 rounded text-xs hover:bg-emerald-500/30 disabled:opacity-50"
+                            >
+                              {processingRequest === req.id ? '...' : 'Approve'}
+                            </button>
+                            <button
+                              onClick={() => {
+                                const reason = prompt('Enter rejection reason (optional):');
+                                handleDismantleRequestAction(req.id, 'rejected', reason || '');
+                              }}
+                              disabled={processingRequest === req.id}
+                              className="px-3 py-1 bg-red-500/20 text-red-400 rounded text-xs hover:bg-red-500/30 disabled:opacity-50"
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-gray-500">
+                            {req.reviewer_name && `by ${req.reviewer_name}`}
+                            {req.review_notes && `: ${req.review_notes}`}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
