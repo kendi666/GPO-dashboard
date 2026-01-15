@@ -1723,6 +1723,13 @@ app.get('/api/alerts/unread-count', authenticateToken, async (req, res) => {
   } catch (err) { res.status(500).json({ error: 'Failed' }); }
 });
 
+app.put('/api/alerts/mark-all-read', authenticateToken, async (req, res) => {
+  try {
+    await pool.query('UPDATE alerts SET is_read = true WHERE user_id = $1 AND is_read = false', [req.user.id]);
+    res.json({ message: 'All marked as read' });
+  } catch (err) { res.status(500).json({ error: 'Failed' }); }
+});
+
 app.put('/api/alerts/:id/read', authenticateToken, async (req, res) => {
   try {
     await pool.query('UPDATE alerts SET is_read = true WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id]);

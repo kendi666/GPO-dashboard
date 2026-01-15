@@ -407,8 +407,7 @@ const AlertsModal = ({ api, onClose, onUpdateCount }) => {
 
   const markAllAsRead = async () => {
     try {
-      const unreadAlerts = alerts.filter(a => !a.is_read);
-      await Promise.all(unreadAlerts.map(a => api.fetch(`/api/alerts/${a.id}/read`, { method: 'PUT' })));
+      await api.fetch('/api/alerts/mark-all-read', { method: 'PUT' });
       setAlerts(prev => prev.map(a => ({ ...a, is_read: true })));
       onUpdateCount();
     } catch (error) {
