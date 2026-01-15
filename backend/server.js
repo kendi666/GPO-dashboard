@@ -14,6 +14,10 @@ const { authenticator } = require('otplib');
 const QRCode = require('qrcode');
 
 const app = express();
+
+// Trust proxy - required when behind WAF/nginx reverse proxy
+app.set('trust proxy', 1);
+
 app.use(express.json());
 app.use(cors({
   origin: process.env.FRONTEND_URL || 'http://localhost:3000',
