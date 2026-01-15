@@ -22,8 +22,11 @@ services:
       - REAL_IP_HEADER=X-Forwarded-For
       - SET_REAL_IP_FROM=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
     volumes:
-      - ./waf/conf.d:/etc/nginx/conf.d/custom:ro
+      - ./waf/conf.d/ip-restrict.conf:/etc/nginx/conf.d/ip-restrict.conf:ro
+      - ./waf/templates/conf.d/default.conf.template:/etc/nginx/templates/conf.d/default.conf.template:ro
+      - ./waf/includes/location_common.conf.template:/etc/nginx/templates/includes/location_common.conf.template:ro
       - ./waf/modsecurity.d/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:/etc/modsecurity.d/owasp-crs/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:ro
+      - ./waf/html:/usr/share/nginx/html/custom:ro
       - waf_logs:/var/log/nginx
       - modsec_logs:/var/log/modsecurity
     depends_on:
