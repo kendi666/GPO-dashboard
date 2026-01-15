@@ -164,7 +164,9 @@ const authenticateToken = async (req, res, next) => {
     if (result.rows.length === 0) return res.status(401).json({ error: 'User not found' });
 
     // Enforce Row-Level Security by setting the current user context
-    await pool.query('SET app.current_user_id = $1', [decoded.userId]);
+    // Note: SET doesn't support parameterized queries, so we sanitize the UUID
+    const sanitizedUserId = decoded.userId.replace(/[^a-f0-9-]/gi, '');
+    await pool.query(`SET app.current_user_id = '${sanitizedUserId}'`);
 
     req.user = result.rows[0];
     next();
