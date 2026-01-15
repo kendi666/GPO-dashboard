@@ -7,12 +7,12 @@ services:
     container_name: gpo-waf
     restart: unless-stopped
     ports:
-      - "8080:80"
+      - "8080:8080"
     environment:
       - PARANOIA=1
       - ANOMALY_INBOUND=5
       - ANOMALY_OUTBOUND=4
-      - PROXY_PASS=http://frontend:80
+      - BACKEND=http://frontend:80
       - MODSEC_RULE_ENGINE=On
       - MODSEC_AUDIT_LOG=/var/log/modsecurity/audit.log
       - MODSEC_AUDIT_ENGINE=RelevantOnly
@@ -27,7 +27,7 @@ services:
     networks:
       - gpo-internal
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:80/"]
+      test: ["CMD", "curl", "-f", "http://localhost:8080/"]
       interval: 30s
       timeout: 10s
       retries: 3
