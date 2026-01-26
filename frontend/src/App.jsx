@@ -438,8 +438,8 @@ const AlertsModal = ({ api, onClose, onUpdateCount }) => {
   };
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-start justify-end p-4">
-      <div className="bg-gray-800 rounded-xl border border-gray-700 shadow-2xl w-full max-w-md max-h-[80vh] flex flex-col mt-16">
+    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-start justify-end p-4" onClick={onClose}>
+      <div className="bg-gray-800 rounded-xl border border-gray-700 shadow-2xl w-full max-w-md max-h-[80vh] flex flex-col mt-16" onClick={(e) => e.stopPropagation()}>
         {/* Header */}
         <div className="p-4 border-b border-gray-700 flex items-center justify-between">
           <h3 className="text-lg font-semibold text-white">Notifications</h3>
@@ -1255,6 +1255,155 @@ const LoginPage = () => {
 };
 
 // ============================================
+// FORCE PASSWORD CHANGE PAGE
+// ============================================
+const ForcePasswordChange = ({ onPasswordChanged }) => {
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const { getAccessToken, logout } = useAuth();
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+
+    if (newPassword !== confirmPassword) {
+      setError('Passwords do not match');
+      return;
+    }
+
+    if (newPassword.length < 8) {
+      setError('Password must be at least 8 characters');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const token = getAccessToken();
+      const res = await fetch('/api/auth/force-change-password', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ newPassword, confirmPassword })
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to change password');
+      }
+
+      // Redirect to login after successful password change
+      onPasswordChanged();
+    } catch (err) {
+      setError(err.message);
+    }
+    setLoading(false);
+  };
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-blue-950 to-slate-900 flex items-center justify-center p-4">
+      <div className="fixed inset-0 overflow-hidden pointer-events-none">
+        <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-amber-500/10 rounded-full blur-3xl" />
+        <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-orange-500/10 rounded-full blur-3xl" />
+      </div>
+
+      <div className="relative z-10 w-full max-w-md">
+        <div className="text-center mb-8">
+          <div className="inline-flex items-center justify-center w-20 h-20 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-400 mb-4 shadow-lg shadow-amber-500/30">
+            <svg className="w-10 h-10 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
+            </svg>
+          </div>
+          <h1 className="text-3xl font-bold text-white mb-2">Password Change Required</h1>
+          <p className="text-gray-400">Please set a new password to continue</p>
+        </div>
+
+        <div className="bg-gray-900/50 backdrop-blur-xl rounded-2xl border border-gray-800 p-8 shadow-2xl">
+          <div className="mb-6 p-4 bg-amber-500/20 border border-amber-500/50 rounded-lg">
+            <div className="flex items-start gap-3">
+              <svg className="w-5 h-5 text-amber-400 mt-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+              </svg>
+              <p className="text-amber-200 text-sm">
+                For security reasons, you must change your password before accessing the dashboard.
+              </p>
+            </div>
+          </div>
+
+          {error && (
+            <div className="mb-4 p-3 bg-red-500/20 border border-red-500/50 rounded-lg text-red-400 text-sm">
+              {error}
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-5">
+            <div>
+              <label className="block text-sm text-gray-400 mb-2">New Password</label>
+              <input
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                className="w-full px-4 py-3 bg-gray-800/50 border border-gray-700 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 transition-colors"
+                placeholder="Enter new password (min 8 characters)"
+                minLength={8}
+                required
+                autoFocus
+              />
+            </div>
+
+            <div>
+              <label className="block text-sm text-gray-400 mb-2">Confirm Password</label>
+              <input
+                type="password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                className="w-full px-4 py-3 bg-gray-800/50 border border-gray-700 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 transition-colors"
+                placeholder="Confirm new password"
+                required
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-3 bg-gradient-to-r from-amber-500 to-orange-500 text-white font-semibold rounded-xl hover:from-amber-600 hover:to-orange-600 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:ring-offset-2 focus:ring-offset-gray-900 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {loading ? (
+                <span className="flex items-center justify-center gap-2">
+                  <svg className="animate-spin h-5 w-5" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                  </svg>
+                  Changing Password...
+                </span>
+              ) : 'Change Password & Continue'}
+            </button>
+          </form>
+
+          <div className="mt-4">
+            <button
+              onClick={logout}
+              className="w-full py-2 text-gray-400 hover:text-white text-sm transition-colors"
+            >
+              Log out instead
+            </button>
+          </div>
+
+          <div className="mt-6 pt-6 border-t border-gray-800">
+            <p className="text-xs text-gray-500 text-center">
+              GPO Security Posture Dashboard v2.0
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ============================================
 // PIC TASKS VIEW (Asset-by-Asset Entry)
 // ============================================
 const PICTasksView = ({ api, user }) => {
@@ -1392,7 +1541,7 @@ const PICTasksView = ({ api, user }) => {
       const response = await fetch('/api/evidence/upload', {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${localStorage.getItem('token')}`
+          'Authorization': `Bearer ${localStorage.getItem('gpo_access_token')}`
         },
         body: formData
       });
@@ -1424,7 +1573,7 @@ const PICTasksView = ({ api, user }) => {
   };
 
   const downloadEvidence = (evidenceId) => {
-    window.open(`/api/evidence/download/${evidenceId}?token=${localStorage.getItem('token')}`, '_blank');
+    window.open(`/api/evidence/download/${evidenceId}?token=${localStorage.getItem('gpo_access_token')}`, '_blank');
   };
 
   // Bulk selection functions
@@ -1867,8 +2016,8 @@ const PICTasksView = ({ api, user }) => {
 
       {/* Evidence Modal */}
       {evidenceModal.show && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-gray-800 rounded-xl border border-gray-700 p-6 max-w-2xl w-full mx-4 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={closeEvidenceModal}>
+          <div className="bg-gray-800 rounded-xl border border-gray-700 p-6 max-w-2xl w-full mx-4 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex justify-between items-center mb-4">
               <h3 className="text-xl font-bold text-white">
                 {evidenceModal.mode === 'upload' ? '📤 Upload Evidence' : '📎 View Evidence'}
@@ -2001,8 +2150,8 @@ const PICTasksView = ({ api, user }) => {
 
       {/* Dismantle Request Modal */}
       {dismantleModal.show && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-gray-800 rounded-xl border border-gray-700 p-6 max-w-md w-full mx-4">
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={closeDismantleModal}>
+          <div className="bg-gray-800 rounded-xl border border-gray-700 p-6 max-w-md w-full mx-4" onClick={(e) => e.stopPropagation()}>
             <div className="flex justify-between items-center mb-4">
               <h3 className="text-xl font-bold text-white">🗑️ Request Asset Dismantle</h3>
               <button onClick={closeDismantleModal} className="text-gray-400 hover:text-white text-2xl">&times;</button>
@@ -2217,7 +2366,7 @@ const AdminView = ({ api, user }) => {
       const response = await fetch('/api/admin/assets/upload', {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${localStorage.getItem('token')}`
+          'Authorization': `Bearer ${localStorage.getItem('gpo_access_token')}`
         },
         body: formData
       });
@@ -2788,8 +2937,8 @@ const AdminView = ({ api, user }) => {
 
       {/* Target Modal */}
       {showTargetModal && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-gray-800 rounded-xl border border-gray-700 p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={() => setShowTargetModal(false)}>
+          <div className="bg-gray-800 rounded-xl border border-gray-700 p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <h3 className="text-xl font-bold text-white mb-4">
               {editingTarget ? 'Edit Target' : 'Propose New Target'}
             </h3>
@@ -3529,6 +3678,11 @@ function GPODashboardApp() {
 
   const api = createApiHelper(getAccessToken, refreshAccessToken, logout);
 
+  // Handler for after password change - forces re-login
+  const handlePasswordChanged = () => {
+    logout();
+  };
+
   if (loading) {
     return (
       <div className="min-h-screen bg-gray-950 flex items-center justify-center">
@@ -3539,6 +3693,11 @@ function GPODashboardApp() {
 
   if (!user) {
     return <LoginPage />;
+  }
+
+  // Check if user must change password before accessing dashboard
+  if (user.mustChangePassword) {
+    return <ForcePasswordChange onPasswordChanged={handlePasswordChanged} />;
   }
 
   return (
