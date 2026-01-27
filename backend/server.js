@@ -27,19 +27,23 @@ app.use(cors({
 // Rate limiting configurations
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 5, // 5 attempts per window
+  max: 5, // 5 failed attempts per window
   message: { error: 'Too many login attempts, please try again after 15 minutes' },
   standardHeaders: true,
   legacyHeaders: false,
-  skipSuccessfulRequests: false
+  skipSuccessfulRequests: true // Only count failed attempts
 });
 
 const generalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // 100 requests per window
+  max: 500, // 500 requests per window (increased for API-heavy SPAs)
   message: { error: 'Too many requests, please try again later' },
   standardHeaders: true,
-  legacyHeaders: false
+  legacyHeaders: false,
+  skip: (req) => {
+    // Skip rate limiting for auth endpoints to avoid double limiting
+    return req.path.startsWith('/api/auth/');
+  }
 });
 
 const uploadLimiter = rateLimit({
@@ -279,7 +283,7 @@ app.post('/api/auth/login',
         accessToken,
         refreshToken,
         expiresIn: 900,
-        user: { id: user.id, username: user.username, role: user.role, fullName: user.full_name, mfaEnabled: user.mfa_enabled }
+        user: { id: user.id, username: user.username, role: user.role, fullName: user.full_name, mfaEnabled: user.mfa_enabled, mustChangePassword: user.must_change_password || false }
       });
     } catch (err) { console.error(err); res.status(500).json({ error: 'Login failed' }); }
   }
@@ -316,7 +320,7 @@ app.post('/api/auth/logout', authenticateToken, async (req, res) => {
 app.get('/api/auth/me', authenticateToken, async (req, res) => {
   try {
     const assignments = await pool.query('SELECT pa.*, i.name as item_name, i.code as item_code FROM pic_assignments pa JOIN items i ON pa.item_id = i.id WHERE pa.user_id = $1 AND pa.is_active = true', [req.user.id]);
-    res.json({ user: { id: req.user.id, username: req.user.username, email: req.user.email, fullName: req.user.full_name, role: req.user.role, mfaEnabled: req.user.mfa_enabled || false }, assignments: assignments.rows });
+    res.json({ user: { id: req.user.id, username: req.user.username, email: req.user.email, fullName: req.user.full_name, role: req.user.role, mfaEnabled: req.user.mfa_enabled || false, mustChangePassword: req.user.must_change_password || false }, assignments: assignments.rows });
   } catch (err) { res.status(500).json({ error: 'Failed' }); }
 });
 
@@ -408,9 +412,9 @@ app.put('/api/profile/password',
         return res.status(401).json({ error: 'Current password is incorrect' });
       }
 
-      // Hash and update new password
+      // Hash and update new password, also clear must_change_password flag
       const newHash = await bcrypt.hash(newPassword, 12);
-      await pool.query('UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2', [newHash, userId]);
+      await pool.query('UPDATE users SET password_hash = $1, must_change_password = false, updated_at = NOW() WHERE id = $2', [newHash, userId]);
 
       // Revoke all refresh tokens (force re-login on all devices)
       await pool.query('UPDATE refresh_tokens SET is_revoked = true WHERE user_id = $1', [userId]);
@@ -419,6 +423,48 @@ app.put('/api/profile/password',
       res.json({ message: 'Password changed successfully. Please log in again.' });
     } catch (err) {
       console.error('Password change error:', err);
+      res.status(500).json({ error: 'Failed to change password' });
+    }
+  }
+);
+
+// Force password change (for first login or after admin reset - no currentPassword required)
+app.put('/api/auth/force-change-password',
+  authenticateToken,
+  [
+    body('newPassword').isLength({ min: 8 }).withMessage('New password must be at least 8 characters'),
+    body('confirmPassword').custom((value, { req }) => value === req.body.newPassword).withMessage('Passwords do not match')
+  ],
+  handleValidationErrors,
+  async (req, res) => {
+    try {
+      const { newPassword } = req.body;
+      const userId = req.user.id;
+
+      // Verify user must change password
+      const userResult = await pool.query('SELECT must_change_password FROM users WHERE id = $1', [userId]);
+      if (userResult.rows.length === 0) {
+        return res.status(404).json({ error: 'User not found' });
+      }
+
+      if (!userResult.rows[0].must_change_password) {
+        return res.status(400).json({ error: 'Password change not required' });
+      }
+
+      // Hash and update new password, clear the flag
+      const newHash = await bcrypt.hash(newPassword, 12);
+      await pool.query(
+        'UPDATE users SET password_hash = $1, must_change_password = false, updated_at = NOW() WHERE id = $2',
+        [newHash, userId]
+      );
+
+      // Revoke all refresh tokens (force re-login on all devices)
+      await pool.query('UPDATE refresh_tokens SET is_revoked = true WHERE user_id = $1', [userId]);
+
+      await logAudit(userId, 'force_password_change', 'user', userId, null, null, req);
+      res.json({ message: 'Password changed successfully. Please log in again.' });
+    } catch (err) {
+      console.error('Force password change error:', err);
       res.status(500).json({ error: 'Failed to change password' });
     }
   }
@@ -724,7 +770,7 @@ app.post('/api/users', authenticateToken, requireRole('super_admin'), async (req
     const { username, email, password, fullName, role, assignments } = req.body;
     if (!['super_admin', 'admin', 'pic', 'viewer'].includes(role)) return res.status(400).json({ error: 'Invalid role' });
     const hash = await bcrypt.hash(password, 12);
-    const result = await pool.query('INSERT INTO users (username, email, password_hash, full_name, role) VALUES ($1, $2, $3, $4, $5) RETURNING *', [username, email, hash, fullName, role]);
+    const result = await pool.query('INSERT INTO users (username, email, password_hash, full_name, role, must_change_password) VALUES ($1, $2, $3, $4, $5, true) RETURNING *', [username, email, hash, fullName, role]);
     const newUser = result.rows[0];
     if (role === 'pic' && assignments && assignments.length > 0) {
       for (const itemId of assignments) {
@@ -792,7 +838,7 @@ app.put('/api/users/:id', authenticateToken, requireRole('super_admin'), async (
 app.post('/api/users/:id/reset-password', authenticateToken, requireRole('super_admin'), async (req, res) => {
   try {
     const hash = await bcrypt.hash(req.body.newPassword, 12);
-    await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, req.params.id]);
+    await pool.query('UPDATE users SET password_hash = $1, must_change_password = true WHERE id = $2', [hash, req.params.id]);
     await logAudit(req.user.id, 'reset_password', 'user', req.params.id, null, null, req);
     res.json({ message: 'Password reset' });
   } catch (err) {
@@ -1855,9 +1901,13 @@ app.post('/api/admin/assets/upload', authenticateToken, requireRole('admin', 'su
         return res.status(400).json({ error: 'File is empty or has no data' });
       }
 
+      // Auto-detect delimiter (comma or semicolon) from header row
+      const headerLine = lines[0];
+      const delimiter = headerLine.includes(';') ? ';' : ',';
+
       // Parse CSV (skip header row)
       for (let i = 1; i < lines.length; i++) {
-        const parts = lines[i].split(',').map(p => p.trim().replace(/^"|"$/g, ''));
+        const parts = lines[i].split(delimiter).map(p => p.trim().replace(/^"|"$/g, ''));
         if (parts.length >= 4) {
           assets.push({
             hostname: parts[0],
